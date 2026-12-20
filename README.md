@@ -14,6 +14,8 @@ These are historical counts from the supplied archive. They compare exact runs n
 
 The **text replay desk** runs locally. Browse 1,192 eligible IPL chases, step through deliveries, compare a chase to earlier matches, inspect the evidence and save lines in this tab. Text uses a limited set of question shortcuts. Voice, AI integration and end-to-end speech timing are pending.
 
+![Third Mic replay showing KKR at 177 for 7 with 28 needed off five and seven comparable chases](docs/replay-desk.png)
+
 ### Run the console
 
 Use Python 3.13, extract the three supplied CSVs into `data/` and run these commands in PowerShell from the repository root.

@@ -82,6 +82,7 @@ h2{font-size:20px;gap:10px;letter-spacing:-.4px}
 form,.field{background:#0d1619;border:1px solid #3b4a4f;border-radius:10px;padding:7px 8px 7px 15px;gap:8px;color:var(--muted)}
 form:focus-within{border-color:var(--lime)}
 #question{outline:none;color:white;border:0;background:none;flex:1;min-width:0}
+#ask:not([aria-busy]) #cancel,#ask[aria-busy] #examples{display:none}
 input::placeholder{color:#91a1a4}
 .send{height:37px;min-height:37px;width:37px;flex:none}
 #rate{letter-spacing:.5px;font-size:12px}

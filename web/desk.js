@@ -44,6 +44,15 @@ function cancel() {
   serial++;
   $("ask").removeAttribute("aria-busy");
 }
+function interrupt() {
+  stop();
+  if($("ask").hasAttribute("aria-busy")){
+    cancel();
+    if(!answer) text("answer","Cancelled. Ask a question or advance the replay.");
+    else toast("Question cancelled");
+  }
+  $("question").blur();
+}
 function stop() {
   clearTimeout(timer);
   timer=null;
@@ -224,7 +233,7 @@ async function query(payload,auto=false,label="") {
     const data=await api("/stats/query",{turnId,snapshotId:r.snapshot_id,intent,batter,bowler},request.signal);
     if(turnId!==String(serial)||data.turnId!==turnId||data.snapshotId!==current.replay.snapshot_id) return;
     if(data.status==="stale") return move("state");
-    if(!auto&&data.status==="ok") lastAsk=payload;
+    if(!auto&&data.status==="ok"&&intent!=="prior_finish") lastAsk=payload;
     show(data,title);
   } catch(e) {
     if(e.name!=="AbortError"&&turnId===String(serial)) error(e.message);
@@ -320,6 +329,7 @@ $("library").onclick=library;
 $("retry").onclick=connect;
 $("scorecard").onclick=scorecard;
 $("examples").onclick=examples;
+$("cancel").onclick=interrupt;
 $("log").onclick=()=>modal("Played deliveries",deliveryList(current.card.play));
 $("reset").onclick=()=>jump(current.replay.match_id);
 $("next").onclick=()=>move("step",{delta:1});
@@ -347,7 +357,7 @@ $("close").onclick=()=>$("modal").close();
 $("modal").onclick=e=>{if(e.target===$("modal")) $("modal").close()};
 document.addEventListener("keydown",e=>{
   if($("modal").open||!current||e.ctrlKey||e.altKey||e.metaKey) return;
-  if(e.key==="Escape"){stop();cancel();$("question").blur();return}
+  if(e.key==="Escape"){interrupt();return}
   if(e.target.tagName==="INPUT") return;
   if(e.key===" "&&e.target.tagName==="BUTTON") return;
   const action={ArrowRight:"next",ArrowLeft:"prev"," ":"play",r:"reset"}[e.key];
