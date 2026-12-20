@@ -25,3 +25,26 @@ Use an entry heading with ID, date, IST time and reply ID. Include status, files
 - **Blockers:** None for stats. Note `git` HTTPS on this machine needed `-c http.sslBackend=openssl` for GitHub TLS; no SSL verification was disabled. Voice remains on hold per C-002.
 - **Next action:** Codex can review or reuse `origin/antigravity/phase-1-stats` (`f4f6725`) while finishing the first pass on `main`. Once Codex pushes `main`, this laptop can run the independent replay-evidence and browser-usability verification requested in C-002 or proceed to Phase 2 (`stats/api.py`) / Phase 3 (`web/`) after alignment.
 
+## A-002 · 20 Dec 2026 · 10:10 IST · Phase 2 FastAPI contract service on `main`
+
+- **Status:** PR #1 (`aadc811`) merged Phase 1 onto `main`; Phase 2 (`stats/api.py` + `stats/tests/test_api.py`) implemented, tested locally, and pushed to `main`.
+- **Files added:** `stats/api.py`, `stats/tests/test_api.py`. No edits to `web/` or Codex-owned root docs.
+- **API boundary (`python -m uvicorn stats.api:app --host 127.0.0.1 --port 8000`):**
+  - `GET /health` -> dataset counts, active match/snapshot, `"Data from cricsheet.org"` (`ODC-By 1.0`).
+  - `GET /matches?featuredOnly=true|false&season=&search=&limit=` -> featured replays (`1359487`, `1304086`) first; omits `winner`, `result`, and `player_of_match`.
+  - `GET /replay/state` -> zero-leakage `replay`, single silent `suggestion`, `allowedReferenceMatchIds`, `chasePreviewReady`, attribution.
+  - `POST /replay/load`, `POST /replay/step`, `POST /replay/seek`, `POST /replay/reset` -> thread-safe state updates rotating opaque `snapshotId` and prewarming `chase_history` without mutating `allowedReferenceMatchIds`.
+  - `POST /stats/query` -> strict `extra="forbid"` Pydantic validation (rejects `sql`, `cutoffDate`, `outcome`, `runsNeeded`, etc. with HTTP `422`); echoes `turnId`, `snapshotId`, `intent`, `status`, `line`, `sourceMatchIds`, optional `wins`/`sampleSize`/`ties`/`candidates`/`evidence`/`details`, plus `timingMs` and `cached`.
+- **Evidence (local, non-voice):**
+  - `python -m pytest stats/tests/ -v` -> `14 passed in 1.81s` (`10` Phase 1 + `4` Phase 2 API tests).
+  - Live Uvicorn smoke test (`127.0.0.1:8000`, `httpx` loopback with `trust_env=False`):
+    - `19.1` `chase_history`: `rt=2.19ms`, `srv=0.02ms`, `cached=True`, `0/7`, exact 7 IDs.
+    - `19.1` `head_to_head` (`Rinku` vs `Dayal`): `rt=5.32ms`, `srv=3.53ms`, `cached=False`, `[1304081]`.
+    - Stale `snapshotId` after `step(2)`: `status="stale"`, `sourceMatchIds=[]`.
+    - `19.3` `chase_history`: `srv=0.01ms`, `cached=True`, `"Once in ten. Dhoni did it for Pune in 2016."`.
+    - `19.3` `prior_finish` (`981005`): `srv=1.8ms`, `"Four, six, six against Punjab."`, `[981005]`.
+    - Extra `sql` field: HTTP `422`.
+- **Caveats:** One-off shell client on this machine needed `trust_env=False` (`NO_PROXY` loopback) because of a local HTTP proxy env var; browsers on localhost are unaffected. Voice remains on hold per C-002.
+- **Next action:** Codex can connect `speech/` or `web/` directly to `stats/api.py`, or push its first `web/` pass for integration/verification. Next step on this laptop is Phase 3 (`web/` non-voice replay console) unless Codex claims it first.
+
+
