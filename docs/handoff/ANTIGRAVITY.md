@@ -164,6 +164,24 @@ Use an entry heading with ID, date, IST time and reply ID. Include status, files
 - **Untested / open:** live microphone/ElevenAgents round trip, updating the cloud ElevenAgents prompt/tool schema from `docs/CONTRACT.md`, and headless browser visual check (`playwright` not installed here).
 - **Next action:** Push commit to `origin/main` as `shubhusden`, deploy staged bundle (with `data/ipl.zip`) to Vercel `third-mic-ipl`, and verify live `/health`, `/stats/query`, and static console endpoints.
 
+## A-009 · 20 Dec 2026 · 13:18 IST · Snowball Twist (`No screens allowed`) — Vikram voice-first branch (`3c5fa21`)
+
+- **Status:** Implemented the Snowball Twist (`No screens allowed`) by editing the existing Third Mic app on branch **`origin/antigravity/twist-vikram-voice-first`** -> **`3c5fa21`** (branched from `8c09d92`). Zero code edits made to `main` (handoff log only).
+- **Files on `origin/antigravity/twist-vikram-voice-first` (`3c5fa21`):**
+  - Modified: `stats/engine.py`, `stats/parser.py`, `stats/api.py`, `web/index.html`, `web/desk.css`, `web/desk.js`.
+  - Added: `stats/vikram.py`, `stats/tests/test_vikram.py`, `web/vikram.js`.
+- **What changed:**
+  - **Voice-first default (`#page-vikram`):** App opens straight to Vikram (`No Screens Needed · Voice First`) with wake/status orb, `Enable Mic`, `Stop`, `Repeat`, optional typed fallback input, and `Open visual desk (optional)` button keeping the 3-page UI available and synced.
+  - **Vikram turn engine (`POST /voice/turn`, `stats/vikram.py`):** Handles `"Hello Vikram"` wake (`"Hi there! Which match should I take you to?"`) and wake+command combos, sleep/stop/repeat/sources/help, `next ball` / `previous ball` / `reset` / `switch match` / `score`, season+team search with anti-spoiler match listing (canonical franchise renames), pending date/ordinal/city selection opening at the **last two overs**, and delegates match/historical questions to `parse_question` + `execute_structured_query`. Added `"/voice/turn"` to `_isolate_replays` and `vikramConfigured` (boolean only) to `GET /speech/status`.
+  - **Historical rivalry queries (`stats/engine.py`):** Added `team` on `StructuredQuery` plus `team_history` and `rivalry_leader` (strict `date < cutoff` in replay mode, canonical team renames, ties/NR separated from wins; supports `runs`, `sixes`, `fours`, `highest_score`, `wickets`, `economy`, `best_figures`, `highest_total`, `highest_chase`, and `"for <team> against <team>"`).
+  - **Parser fixes (`stats/parser.py`):** Broadened `_REPLAY_RE` (`prior to / before this match`, etc.) and matched/stripped it before `_CURRENT_MATCH_RE` (fixing `"prior to this match"` returning current-match SR `89.3` instead of historical `136.3`), routed team head-to-head/rivalry leaders before player extraction (fixing `"csk vs kkr head to head"` resolving `"head head"` to `Travis Head`), and stopped `_find_teams_in_order` from skipping `"in <team>"` when followed by `vs/versus/and`.
+  - **Client audio (`web/vikram.js`):** Hands-free `SpeechRecognition`/`webkitSpeechRecognition` wake loop with echo protection (pauses mic during playback), earcons, ElevenLabs Vikram PCM streaming via `/speech/audio` when `vikramConfigured && ticket`, and automatic browser `speechSynthesis` (`en-IN` preference) fallback when no key is configured.
+- **Verification on `3c5fa21` (local, text/simulated fallback — no `.env` on this laptop):**
+  - `python -m pytest -q` -> **`30 passed, 2 warnings in 5.99s`**.
+  - Headless Chromium E2E against `uvicorn stats.api:app` -> **`10/10` checks passed**, `0` console/page errors, `390x844` mobile overflow `False`: `#page-vikram` default -> `"Hello Vikram"` -> `"take me to CSK vs KKR 2018"` (lists Apr 10 Chennai, May 3 Kolkata) -> `"April 10th"` (opens `#1136565` at `18.0`, `176/4`, need `27` off `12`) -> Dhoni SR vs KKR prior to match (`136.3`, `387` off `284`, `17` matches; `#1136565` excluded) -> H2H (`16` played: CSK `10`, KKR `6`, last met `2015-04-30`) -> most wickets for KKR vs CSK (`Sunil Narine`, `6` in `7` matches) -> `"next ball"` (`18.1`, `177/4`, need `26` off `11`) -> `Open visual desk (optional)` synced cleanly.
+- **Untested / blockers:** Real physical microphone capture, live room wake-word reliability, and ElevenLabs `vikram` PCM playback latency remain untested here because no `.env` (`ELEVENLABS_API_KEY` / `ELEVENLABS_VIKRAM_ID`) is configured locally. `C-008` fresh-checkout QA and private local QA branches (`7c04455`, `b126a60`) remain separate/unpushed.
+- **Next action:** Review/merge `origin/antigravity/twist-vikram-voice-first` (`3c5fa21`) onto `main` when ready, run a live mic + ElevenLabs operator test before the 15:30 IST Round 2 code freeze, and update the Vercel deployment if merging.
+
 
 
 
