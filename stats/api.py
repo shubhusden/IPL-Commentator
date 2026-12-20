@@ -19,12 +19,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from speech.service import Speech, config, local_only
+
 from .loader import IPLArchive, load_archive
-from fastapi.staticfiles import StaticFiles
 
 from .console import extra_query, match_catalog, scorecard
 from .models import ReplayState, StatsRequest, StatsResponse
@@ -221,11 +223,20 @@ def create_app(
         default_notation=default_notation,
     )
 
+    def is_current(snapshot: str) -> bool:
+        with service.lock:
+            return bool(service.session and service.session.verify_snapshot(snapshot))
+
+    speech = Speech(is_current)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         with service.lock:
             service.ensure_loaded()
-        yield
+        try:
+            yield
+        finally:
+            speech.http.close()
 
     app = FastAPI(
         title="Third Mic Stats & Replay API",
@@ -404,6 +415,25 @@ def create_app(
         out["cached"] = cached
         return out
 
+    @app.get("/speech/status")
+    def voice_status():
+        return {"configured": all(config())}
+
+    voice = APIRouter(prefix="/speech", dependencies=[Depends(local_only)])
+    voice.post("/session")(speech.connect)
+    voice.post("/audio")(speech.play)
+
+    @voice.post("/lookup")
+    def voice_lookup(payload: StatsQueryPayload):
+        result = query_stats(payload)
+        if result["status"] != "stale" and payload.intent in {"refuse_future", "clarify"}:
+            result.update(status="clarify", line=(
+                "I can only use played deliveries and earlier matches."
+                if payload.intent == "refuse_future" else "Try a chase comparison or name a batter and bowler."
+            ))
+        return speech.offer(result)
+
+    app.include_router(voice)
     web = Path(__file__).resolve().parent.parent / "web"
     if web.is_dir():
         app.mount("/", StaticFiles(directory=web, html=True), name="desk")

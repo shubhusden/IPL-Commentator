@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from speech import service as speech
 from stats.api import create_app
 
 
@@ -296,3 +298,71 @@ def test_rejects_extra_fields_bad_inputs_and_unknown_intent(client):
         == 422
     )
     assert client.post("/replay/reset", json={"notation": "19.1"}).status_code == 200
+
+
+@pytest.fixture
+def voice_desk(client, monkeypatch):
+    calls = []
+
+    def send(self, method, path, key, **options):
+        calls.append((method, path, options))
+        assert key == "fixture"
+        if method == "GET":
+            return httpx.Response(200, json={"signed_url": "wss://api.elevenlabs.io/mock"})
+        return httpx.Response(200, content=b"\x10\x00" * 3200, headers={"content-type": "audio/pcm"})
+
+    monkeypatch.setattr(speech, "config", lambda: ("fixture", "demo", "stock"))
+    monkeypatch.setattr(speech.Speech, "_send", send)
+    headers = {"host": "localhost:8765", "origin": "http://localhost:8765"}
+    view = client.post("/replay/load", json={"matchId": 1359487, "notation": "19.1"}).json()
+    body = {"turnId": "spoken", "snapshotId": view["replay"]["snapshot_id"], "intent": "chase_history"}
+    return headers, body, calls
+
+
+def test_private_voice_session(client, voice_desk, monkeypatch):
+    headers, _, calls = voice_desk
+    assert client.post("/speech/session").status_code == 403
+    other = dict(headers, origin="http://localhost:9000")
+    assert client.post("/speech/session", headers=other).status_code == 403
+    assert not calls
+    signed = client.post("/speech/session", headers=headers)
+    assert signed.json() == {"url": "wss://api.elevenlabs.io/mock"}
+    assert signed.headers["cache-control"] == "no-store"
+    monkeypatch.setattr(speech, "config", lambda: ("", "", ""))
+    assert client.post("/speech/session", headers=headers).status_code == 503
+    assert len(calls) == 1
+
+
+def test_only_verified_voice_line_can_play_once(client, voice_desk):
+    headers, req, calls = voice_desk
+    result = client.post("/speech/lookup", headers=headers, json=req).json()
+    assert result["wins"] == 0 and len(result["sourceMatchIds"]) == 7
+    audio = {"snapshotId": req["snapshotId"], "ticket": result["ticket"]}
+    assert client.post("/speech/audio", headers=headers, json=dict(audio, text="invented")).status_code == 422
+    assert not calls
+    played = client.post("/speech/audio", headers=headers, json=audio)
+    assert played.status_code == 200 and len(played.content) == 6400
+    assert calls[0][2]["json"]["text"] == result["line"]
+    assert calls[0][2]["params"]["output_format"] == "pcm_24000"
+    assert client.post("/speech/audio", headers=headers, json=audio).status_code == 409
+    assert len(calls) == 1
+
+
+def test_stale_speech_does_not_bill_or_play(client, voice_desk):
+    headers, req, calls = voice_desk
+    result = client.post("/speech/lookup", headers=headers, json=req).json()
+    client.post("/replay/step", json={"delta": 1})
+    audio = {"snapshotId": req["snapshotId"], "ticket": result["ticket"]}
+    assert client.post("/speech/audio", headers=headers, json=audio).status_code == 409
+    stale = client.post("/speech/lookup", headers=headers, json=req).json()
+    assert stale["status"] == "stale" and "ticket" not in stale
+    assert not calls
+
+
+def test_voice_cannot_supply_a_result_or_future_data(client, voice_desk):
+    headers, req, calls = voice_desk
+    assert client.post("/speech/lookup", headers=headers, json=dict(req, winner="KKR")).status_code == 422
+    refusal = client.post("/speech/lookup", headers=headers, json=dict(req, intent="refuse_future")).json()
+    assert refusal["status"] == "clarify" and refusal["sourceMatchIds"] == []
+    assert "earlier matches" in refusal["line"] and "wins" not in refusal
+    assert not calls

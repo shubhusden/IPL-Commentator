@@ -68,14 +68,23 @@ h2{font-size:20px;gap:10px;letter-spacing:-.4px}
 .small{font-size:13px;padding:0 11px;min-height:32px}
 #pin-count{color:var(--lime)}
 #pin[aria-pressed=true]{color:var(--lime)}
-#result{padding:24px 0 19px;min-height:201px;flex:1}
+#result{padding:18px 0 12px;min-height:147px;flex:1}
 #query-label{color:var(--lime);overflow-wrap:anywhere}
 #answer{font-size:clamp(24px,2.1vw,32px);font-weight:600;letter-spacing:-.8px;line-height:1.2;text-wrap:pretty;margin:10px 0;overflow-wrap:anywhere}
 #sources{gap:15px;flex-wrap:wrap}
 #sources button,.link{font-size:13px;padding:0;color:var(--muted)}
 #sources button:hover,.link:hover{color:var(--lime);background:none}
 #sources #follow{color:var(--lime)}
-.chips{gap:6px;flex-wrap:wrap;margin-bottom:14px}
+.voice{display:flex;align-items:center;gap:10px;border-top:1px solid var(--line);padding:12px 0}
+.voice-info{flex:1;min-width:0;font-size:13px;overflow-wrap:anywhere}
+#heard{color:var(--muted);font-size:12px}
+#talk{min-width:104px;padding:0 14px}
+#talk[aria-pressed=true]{background:var(--orange)}
+#trial-count,#mute[aria-pressed=true]{color:var(--lime)}
+.trial{border-top:1px solid var(--line);padding:13px 0;overflow-wrap:anywhere}
+.trial small{color:var(--muted)}
+.trial p{margin:6px 0}
+.chips{gap:6px;flex-wrap:wrap;margin-bottom:12px}
 .chips button{font-size:12px;min-height:32px;padding:0 11px;border-radius:30px;color:#dbe5e4}
 .chips button:hover,.chips .active{background:#243332;border-color:#718d57;color:var(--lime)}
 .chips button svg{height:15px;width:15px;color:var(--lime)}
@@ -139,6 +148,7 @@ td small{display:block}
   #score,#need{font-size:50px}
 }
 @media(max-width:550px){
+  .voice{flex-wrap:wrap;gap:6px}.voice-info{order:4;flex-basis:100%}#mute{margin-left:auto}
   .wrap{width:calc(100% - 24px)}nav{height:57px;gap:6px}.brand{font-size:22px;gap:6px}.brand img{width:27px}
   .tools{gap:2px}.tools .outline{padding:0 10px;font-size:12px}
   .scene{padding:9px 14px 0}.score,.workspace{margin-top:12px}.panel{border-radius:12px}

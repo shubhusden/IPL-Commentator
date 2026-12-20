@@ -1,6 +1,11 @@
+import {bindVoice} from "./voice.js";
+
 // Third Mic. The server owns the replay and its evidence.
 const $ = id => document.getElementById(id);
 const icons = {
+  mic:"M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3M9 22h6",
+  sound:"M3 9h4l5-5v16l-5-5H3ZM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14",
+  silent:"M3 9h4l5-5v16l-5-5H3ZM16 9l6 6m0-6-6 6",
   keys:"M2 5h20v14H2zM5 9h.5m3 0H9m3 0h.5m3 0h.5m3 0h.1M5 12h.5m3 0H9m3 0h.5m3 0h.5m3 0h.1M8 15h8",
   archive:"M3 4h18v5H3zM5 9v11h14V9m-9 4h4",
   card:"M3 4h18v16H3zM3 9h18M3 14h18M9 9v11",
@@ -46,6 +51,7 @@ function cancel() {
 }
 function interrupt() {
   stop();
+  voice.cancel();
   if($("ask").hasAttribute("aria-busy")){
     cancel();
     if(!answer) text("answer","Cancelled. Ask a question or advance the replay.");
@@ -58,14 +64,14 @@ function stop() {
   timer=null;
   html("play",svg("play"));
   $("play").setAttribute("aria-label","Play replay");
-  $("play").title="Play (Space)";
+  $("play").title="Play (P)";
 }
 function autoplay() {
   if(timer) return stop();
   if(!current || current.replay.is_innings_complete) return;
   html("play",svg("pause"));
   $("play").setAttribute("aria-label","Pause replay");
-  $("play").title="Pause (Space)";
+  $("play").title="Pause (P)";
   timer=setTimeout(tick,2400/speed);
 }
 async function tick() {
@@ -90,6 +96,8 @@ async function connect() {
 }
 async function move(action,body,auto=false) {
   if(busy) return;
+  voice.cancel();
+  text("heard","");
   if(!auto) stop();
   busy=true;
   cancel();
@@ -215,6 +223,8 @@ function show(response,label) {
 }
 async function query(payload,auto=false,label="") {
   if(!current||busy&&!auto) return;
+  voice.cancel();
+  text("heard","");
   if(!auto) stop();
   cancel();
   const r=current.replay,turnId=String(serial);
@@ -241,8 +251,45 @@ async function query(payload,auto=false,label="") {
     if(turnId===String(serial)) $("ask").removeAttribute("aria-busy");
   }
 }
+function startTurn() {
+  if(!current||busy) return;
+  stop();
+  if($("ask").hasAttribute("aria-busy")) interrupt();
+  const r=current.replay;
+  return {id:r.snapshot_id,turnId:String(++serial),at:current.match.bat+" · "+r.overs_notation};
+}
+async function voiceLookup(tool,snapshot,signal) {
+  const r=current.replay;
+  if(snapshot.id!==r.snapshot_id) return;
+  const payload=tool.intent==="repeat"?lastAsk||{intent:"chase_history"}:tool;
+  let {intent,batter,bowler}=payload;
+  if(intent==="cue") intent=r.is_innings_complete?"closing_line":r.cursor?"recent":"situation";
+  if(intent==="head_to_head"){
+    batter=batter||r.striker;
+    bowler=bowler||r.bowler;
+    if(!batter||!bowler) intent="clarify";
+  }
+  const data=await api("/speech/lookup",{turnId:snapshot.turnId,snapshotId:snapshot.id,intent,batter,bowler},signal);
+  if(signal.aborted||snapshot.id!==current.replay.snapshot_id||data.snapshotId!==snapshot.id||
+      data.turnId!==snapshot.turnId||String(serial)!==snapshot.turnId) return;
+  if(data.status==="stale"){move("state");return}
+  if(data.status==="ok"&&intent!=="prior_finish") lastAsk=payload;
+  const {ticket,...visible}=data;
+  show(visible,"Voice · "+(prompts[intent]||"Replay"));
+  return data;
+}
+function trialHistory(trials) {
+  const secs=ms=>ms===undefined?"—":(ms/1000).toFixed(2)+" s";
+  const rows=trials.map(t=>'<div class="trial"><strong>'+esc(t.at)+' · '+esc(t.outcome)+'</strong>'+
+    '<p>'+esc(t.transcript||"No transcript")+'</p><p>'+esc(t.line||"No answer")+'</p>'+
+    '<small>Playback start '+secs(t.startMs)+' · Heard fact '+secs(t.factMs)+' · End '+secs(t.endMs)+'</small>'+
+    (t.sources?.length?'<details><summary>Sources ('+t.sources.length+')</summary>'+esc(t.sources.join(", "))+'</details>':"")+'</div>');
+  modal("Voice trials","<p>Press F as you hear the key fact. Times start at mic release. Check accuracy against sources separately. These trials clear on reload.</p>"+(rows.join("")||"<p>No trials yet.</p>"));
+}
+const voice=bindVoice({begin:startTurn,lookup:voiceLookup,showTrials:trialHistory,icon:svg});
 function modal(title,content) {
   stop();
+  voice.cancel();
   text("modal-title",title);
   html("content",content);
   $("content").scrollTop=0;
@@ -352,7 +399,7 @@ $("saved").onclick=()=>{
   modal("Saved lines",saved.map(item=>'<button class="row"><span>'+esc(item.answer.line)+'<small>Replay · '+esc(item.tag)+' · View sources ↗</small></span></button>').join("")||"<p>Bookmark a line to keep it here for this tab.</p>");
   $("content").querySelectorAll("button").forEach((button,i)=>button.onclick=()=>evidence(saved[i].answer));
 };
-$("keys").onclick=()=>modal("Keyboard shortcuts",Object.entries({"← / →":"Previous / next delivery","Space":"Play / pause","R":"Reset replay","/":"Ask a question","Esc":"Close or cancel"}).map(([key,title])=>'<div class="row"><span>'+title+'</span><b>'+key+'</b></div>').join(""));
+$("keys").onclick=()=>modal("Keyboard shortcuts",Object.entries({"← / →":"Previous / next delivery","Hold Space or V":"Speak a question","F":"Mark key fact heard","P":"Play / pause","R":"Reset replay","/":"Ask a question","Esc":"Close or cancel"}).map(([key,title])=>'<div class="row"><span>'+title+'</span><b>'+key+'</b></div>').join(""));
 $("close").onclick=()=>$("modal").close();
 $("modal").onclick=e=>{if(e.target===$("modal")) $("modal").close()};
 document.addEventListener("keydown",e=>{
@@ -360,7 +407,7 @@ document.addEventListener("keydown",e=>{
   if(e.key==="Escape"){interrupt();return}
   if(e.target.tagName==="INPUT") return;
   if(e.key===" "&&e.target.tagName==="BUTTON") return;
-  const action={ArrowRight:"next",ArrowLeft:"prev"," ":"play",r:"reset"}[e.key];
+  const action={ArrowRight:"next",ArrowLeft:"prev",p:"play",r:"reset"}[e.key];
   if(action){e.preventDefault();$(action).click()}
   if(e.key==="/"){e.preventDefault();$("question").focus()}
 });

@@ -50,7 +50,7 @@
           <div class="controls">
             <button id="reset" class="icon" title="Return to starting point (R)" aria-label="Reset replay" data-icon="reset"></button>
             <button id="prev" class="icon" title="Previous delivery (←)" aria-label="Previous delivery" data-icon="prev"></button>
-            <button id="play" class="icon" title="Play (Space)" aria-label="Play replay" data-icon="play"></button>
+            <button id="play" class="icon" title="Play (P)" aria-label="Play replay" data-icon="play"></button>
             <button id="next" class="primary" title="Next delivery (→)">Next ball<span data-icon="next"></span></button>
           </div>
           <div class="scrub">
@@ -81,6 +81,16 @@
             </div>
           </div>
           <div class="ask-zone">
+            <div class="voice">
+              <button id="talk" class="primary" data-icon="mic" aria-pressed="false" aria-describedby="voice-state"><span id="talk-label">Talk</span></button>
+              <div class="voice-info">
+                <div role="status" id="voice-state">Checking voice…</div>
+                <div id="heard"></div>
+              </div>
+              <button id="mute" class="icon" aria-pressed="false" aria-label="Mute spoken answers" title="Mute spoken answers" data-icon="sound"></button>
+              <button id="mark-fact" class="small outline" title="Mark key fact heard (F)" hidden>Heard it</button>
+              <button id="trials" class="small outline" title="Voice trials" aria-label="Voice trials">Trials <span id="trial-count">0</span></button>
+            </div>
             <div class="chips" id="chips">
               <button data-intent="chase_history">Chase history</button>
               <button data-intent="head_to_head">Head to head</button>

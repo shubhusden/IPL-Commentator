@@ -4,7 +4,7 @@
 
 An English-speaking commentator needs one relevant fact before the next delivery. Hold a key, ask a short question and hear the key fact within five seconds of release. Keep one silent suggestion visible while the commentator is on air. Speech goes to the headset on request.
 
-The agreed scope is a historical IPL replay with follow-ups, timed voice tests and source checks. The non-voice build uses Polars and FastAPI with a local browser console. Antigravity owns independent QA for Phases 3–5. Voice remains on hold. See [ownership](TEAM.md), [interface](CONTRACT.md) and [reference matches](REPLAY.md).
+The agreed scope is a historical IPL replay with follow-ups, timed voice tests and source checks. The desk uses Polars and FastAPI with a local browser console. Codex owns voice and integration. Antigravity owns independent QA for Phases 3–5. See [ownership](TEAM.md), [interface](CONTRACT.md) and [reference matches](REPLAY.md).
 
 ## Implementation order once authorized
 
@@ -17,10 +17,10 @@ The agreed scope is a historical IPL replay with follow-ups, timed voice tests a
 | 3 | Antigravity | Add batter versus bowler history, a single silent suggestion and a second selectable replay. |
 | 4 | Both | Test the full demo, interruptions, evidence, latency and error states. Document what runs, setup and limitations. |
 
-## Proposed architecture and open choices
+## Architecture
 
 - **Stats and console** · Polars indexes the local CSVs. FastAPI owns the replay state and prepares the current chase comparison when the ball changes.
-- **Speech** · Evaluate [ElevenAgents](https://elevenlabs.io/docs/eleven-agents/overview/) with a hosted LLM and a [cricket tool](https://elevenlabs.io/docs/eleven-agents/customization/tools). Confirm the provider, model, voice, network path and budget with the user first. Recommend an available stock voice for the first test. A clone requires permission, an eligible account and explicit approval before upload. No custom training or win prediction is planned.
+- **Speech** · [ElevenAgents](https://elevenlabs.io/docs/eleven-agents/overview/) with Gemini 3.5 Flash Lite uses a [client tool](https://elevenlabs.io/docs/eleven-agents/customization/tools) to select an approved lookup. The server streams the verified answer with Eleven Flash v2.5 and a library voice. No voice cloning, custom training or prediction.
 - **Console** · Score and target first, one readable answer, one evidence control. Hold Space to ask, release to send, Escape to stop. Offer equivalent visible controls, transcript and mute. Avoid autoplay and respect reduced motion.
 - **Missing information** · Clarify ambiguous names. Distinguish zero comparable matches from zero wins in a nonempty sample. On audio failure, show the verified line and its replay position. Mark voice unavailable and count it as a failed voice test.
 
@@ -32,7 +32,7 @@ Try 20 previously untried spoken questions across both matches. Include unfamili
 - Require zero unsupported numerical claims and zero references to unseen balls or later games.
 - Separately check a wide, no-ball, interruption, unclear name, missing sample and stale reply. Compare spoken answers with on-screen evidence.
 
-These are goals. No end-to-end performance has been measured.
+These are goals. Two synthetic spoken turns in Chrome with the live agent and Vidhita began playback 3.69 s and 0.28 s after release. The corresponding full lines ended at 7.77 s and 2.13 s. Playback start is scheduled by Web Audio. Human key-fact timing and fresh spoken accuracy are still unmeasured.
 
 ## Blind Build milestones
 
