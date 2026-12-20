@@ -1,6 +1,6 @@
 # Two laptops, one build
 
-**Current assignment under C-003 and A-004.** Codex owns integration, root docs, `web/` and `stats/` on main. Speech is on hold. Antigravity independently checks Phases 3–5 and reports findings through the handoff log.
+**Current assignment under C-006.** Codex owns speech, integration, root docs, `web/` and `stats/` on main. Antigravity independently checks Phase 5 and reports findings through the handoff log.
 
 | Owner | Owns | First deliverable once authorized |
 | --- | --- | --- |
