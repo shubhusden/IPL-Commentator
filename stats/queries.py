@@ -156,12 +156,17 @@ def _chase_history(session: ReplaySession, req: StatsRequest) -> StatsResponse:
         who = spoken_player_name(win_ev.primary_batter) if win_ev.primary_batter else short_team_name(win_ev.batting_team)
         team_short = short_team_name(win_ev.batting_team)
         finish = f"{who} did it for {team_short}" if win_ev.primary_batter else f"{team_short} did it"
-        line = f"Once in {_num_word(sample_size)}. {finish} in {win_ev.year}."
+        tie_note = (
+            f", plus {_num_word(ties)} tie{'' if ties == 1 else 's'}" if ties > 0 else ""
+        )
+        line = f"Once in {_num_word(sample_size)}{tie_note}. {finish} in {win_ev.year}."
     else:
         line = (
             f"{_num_word(wins, capitalize=True)} wins in {_num_word(sample_size)} earlier chases "
             f"needing {runs_req} off {_num_word(balls_req)}."
         )
+        if ties > 0:
+            line += f" {_num_word(ties, capitalize=True)} tie{'' if ties == 1 else 's'}."
 
     session.record_evidence(
         sorted_ids,

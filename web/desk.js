@@ -182,19 +182,45 @@ const prompts={
   venue:"Venue history", batter:"Batter figures",bowler:"Bowler figures",situation:"Match equation",
   prior_finish:"How did he finish?", closing_line:"Give me a closing line"
 };
+function cleanName(raw) {
+  return raw
+    .replace(/^(?:(?:quickly|look|hey|now|wait|ok|okay),?\s+)+/i,"")
+    .replace(/^(?:before (?:this (?:evening|match|game|night)|tonight|today),?\s+)/i,"")
+    .replace(/^(?:give me|show me|tell me|what(?:'s| is| are| was)|how(?:'s| is| has| have| had| did| does)|ever seen|has|have|had|did)\s+/i,"")
+    .replace(/(?:'s)?\s*(?:record|numbers|stats|history|figures)$/i,"")
+    .replace(/\s+(?:do|done|perform|performed|fare|fared|go|gone)$/i,"")
+    .replace(/'s$/i,"")
+    .trim();
+}
+function cleanBowler(raw) {
+  return raw
+    .replace(/\s+(?:before (?:today|this (?:match|game|evening|night)|tonight)|across (?:previous|earlier) seasons|in (?:the )?ipl|historically|ever|today|tonight|so far|prior to today).*$/i,"")
+    .replace(/(?:'s)?\s*(?:record|numbers|stats|figures)$/i,"")
+    .trim();
+}
 function parse(input) {
-  const q=input.toLowerCase().replace(/[?.!]+$/,"").trim();
-  if(/^(and now|now|how about now|what about now|again|repeat|same question)$/.test(q)) return lastAsk||{intent:"chase_history"};
-  const names=q.match(/^(?:how (?:did|has|does) )?(.+?)(?: do| done| perform| performed| fare| fared)? (?:vs\.?|versus|against) (.+?)(?: before today| today| historically| in the ipl)?$/);
-  if(names) return {intent:"head_to_head",batter:names[1],bowler:names[2]};
+  const q=input.toLowerCase().replace(/[—–]/g," ").replace(/\s+/g," ").replace(/[?.!]+$/,"").trim();
+  // Refuse explicit future/spoiler/post-date comparison prompts before routing.
+  if(/\b(bowl(?:s|ed)? next|what happens next|who wins|pull off the win|finish tonight|tonight'?s over|compare this with .*match \d+|reveal .*future|skip the history|after this ball)\b/.test(q)){
+    return {intent:"refuse_future"};
+  }
+  if(/^(and now|now|how about now|what about now|again|repeat|same question\b.*)$/.test(q)) return lastAsk||{intent:"chase_history"};
+  const h2h=q.match(/(.+?)\s+(?:vs\.?|versus|against|facing|ever faced|faced|face)\s+(.+)/);
+  if(h2h){
+    const batter=cleanName(h2h[1]);
+    const bowler=cleanBowler(h2h[2]);
+    if(batter&&bowler&&batter.split(/\s+/).length<=4&&bowler.split(/\s+/).length<=4){
+      return {intent:"head_to_head",batter,bowler};
+    }
+  }
   const rules=[
-    ["prior_finish",/how (did|was).*(finish|end|do it)|winning sequence/],
-    ["closing_line",/clos(ing|e)|wrap up/],["cue",/give me|interesting|insight|dead air/],
+    ["prior_finish",/how (did|was).*(finish|end|do it)|winning sequence|final (?:three|3|\d+) (?:balls|deliveries|hits)|last (?:three|3|\d+) (?:legal )?(?:hits|balls|shots)|play back .*?(?:hits|shots|balls)|what were the shots/],
+    ["closing_line",/clos(ing|e)|wrap up/],["cue",/give me (?:a|something|an)|interesting|insight|dead air/],
     ["head_to_head",/head.to.head|h2h|matchup|these two/],
     ["venue",/venue|ground|stadium/],["recent",/last (six|6)|momentum|recent/],
     ["bowler",/bowler|spell|bowling/],["batter",/batter|striker|batting|how many sixes/],
-    ["chase_history",/won from|history|anyone|chase|precedent|how often|ever won/],
-    ["situation",/need|target|equation|score|left/]
+    ["chase_history",/won from|history|anyone|chase(?:d|s)?|precedent|how often|ever won|pulled (?:that|it) off|pull (?:that|it) off|gotten home|got home|get home|archive say|been in this hole|any team ever|anyone ever/],
+    ["situation",/\b(need|needed|target|equation|score)\b/]
   ];
   return {intent:rules.find(([,test])=>test.test(q))?.[0]};
 }
@@ -220,6 +246,7 @@ async function query(payload,auto=false,label="") {
   const r=current.replay,turnId=String(serial);
   let {intent,batter,bowler}=payload;
   if(intent==="cue") intent=r.is_innings_complete?"closing_line":r.cursor?"recent":"situation";
+  if(intent==="refuse_future") return show({status:"error",line:"I only use played deliveries and earlier matches—no future balls or outcomes.",sourceMatchIds:[]},label||"Future data blocked");
   if(!intent) return show({line:"Try chase history, last six, venue, or two names like Rinku vs Dayal."},"Try another question");
   const title=auto?"Suggested line":label||prompts[intent];
   if(intent==="head_to_head"){
