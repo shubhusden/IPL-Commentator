@@ -4,7 +4,7 @@
 
 An English-speaking commentator needs one relevant fact before the next delivery. Hold a key, ask a short question and hear the key fact within five seconds of release. Keep one silent suggestion visible while the commentator is on air. Speech goes to the headset on request.
 
-The agreed scope is a historical IPL replay with follow-ups, timed voice tests and source checks. Label it **Replay** throughout. Work is currently limited to planning and coordination. See [ownership](TEAM.md), [interface proposal](CONTRACT.md) and [reference matches](REPLAY.md).
+The agreed scope is a historical IPL replay with follow-ups, timed voice tests and source checks. The non-voice build uses Polars and FastAPI with a local browser console. Antigravity owns independent QA for Phases 3–5. Voice remains on hold. See [ownership](TEAM.md), [interface](CONTRACT.md) and [reference matches](REPLAY.md).
 
 ## Implementation order once authorized
 
@@ -19,7 +19,7 @@ The agreed scope is a historical IPL replay with follow-ups, timed voice tests a
 
 ## Proposed architecture and open choices
 
-- **Stats and console** · Try DuckDB with a small local Python service and a browser console. The service owns replay state and executes parameterized queries. Keep source rows local. Prepare the current chase comparison when the ball changes.
+- **Stats and console** · Polars indexes the local CSVs. FastAPI owns the replay state and prepares the current chase comparison when the ball changes.
 - **Speech** · Evaluate [ElevenAgents](https://elevenlabs.io/docs/eleven-agents/overview/) with a hosted LLM and a [cricket tool](https://elevenlabs.io/docs/eleven-agents/customization/tools). Confirm the provider, model, voice, network path and budget with the user first. Recommend an available stock voice for the first test. A clone requires permission, an eligible account and explicit approval before upload. No custom training or win prediction is planned.
 - **Console** · Score and target first, one readable answer, one evidence control. Hold Space to ask, release to send, Escape to stop. Offer equivalent visible controls, transcript and mute. Avoid autoplay and respect reduced motion.
 - **Missing information** · Clarify ambiguous names. Distinguish zero comparable matches from zero wins in a nonempty sample. On audio failure, show the verified line and its replay position. Mark voice unavailable and count it as a failed voice test.

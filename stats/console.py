@@ -1,0 +1,126 @@
+"""Build scorecards and text cues from the visible part of the replay."""
+
+from .loader import format_overs
+from .models import StatsResponse
+
+TEAM_CODES = {
+    "Royal Challengers Bangalore": "RCB", "Royal Challengers Bengaluru": "RCB",
+    "Punjab Kings": "PBKS", "Kings XI Punjab": "KXIP", "Deccan Chargers": "DEC",
+    "Rising Pune Supergiants": "RPS", "Rising Pune Supergiant": "RPS",
+    "Sunrisers Hyderabad": "SRH", "Pune Warriors": "PWI",
+}
+# Editorial display aliases only. Queries use the original scorebook identities.
+DISPLAY = {
+    "RK Singh": "Rinku Singh", "UT Yadav": "Umesh Yadav", "M Jansen": "Marco Jansen",
+    "R Tewatia": "Rahul Tewatia", "AR Patel": "Axar Patel", "V Kohli": "Virat Kohli",
+    "RG Sharma": "Rohit Sharma", "JJ Bumrah": "Jasprit Bumrah", "RA Jadeja": "Ravindra Jadeja",
+    "HH Pandya": "Hardik Pandya", "DA Warner": "David Warner", "N Pooran": "Nicholas Pooran",
+    "AD Russell": "Andre Russell", "VR Iyer": "Venkatesh Iyer", "J Little": "Josh Little",
+}
+
+
+def code(team):
+    return TEAM_CODES.get(team, "".join(word[0] for word in team.split()))
+
+
+def match_catalog(archive):
+    """Index all eligible chases once without exposing result or final duration."""
+    chases = archive.chase_snapshots.filter(
+        archive.chase_snapshots["cum_legal"] == 0
+    ).to_dicts()
+    meta = {row["match_id"]: row for row in archive.matches.to_dicts()}
+    result = {}
+    for row in sorted(chases, key=lambda item: (item["date"], item["match_id"]), reverse=True):
+        mid = row["match_id"]
+        m = meta[mid]
+        result[mid] = dict(matchId=mid, season=m["season"], date=m["date"],
+                           matchNumber=m["match_number"], venue=m["venue"], city=m["city"],
+                           team1=m["team1"], team2=m["team2"], battingTeam=row["batting_team"],
+                           bowlingTeam=row["bowling_team"], bat=code(row["batting_team"]),
+                           bowl=code(row["bowling_team"]), target=row["target"],
+                           firstInningsTotal=row["target"] - 1, isReplay=True)
+    return result
+
+
+def scorecard(session):
+    batters, bowlers, log = {}, {}, []
+    score = wickets = 0
+    for b in session.visible_deliveries():
+        for player in (b.batter, b.non_striker):
+            batters.setdefault(player, dict(id=player, name=DISPLAY.get(player, player),
+                                             runs=0, balls=0, fours=0, sixes=0, dismissal=""))
+        bat = batters[b.batter]
+        bat["runs"] += b.runs_off_bat
+        bat["balls"] += int(not b.wides)
+        bat["fours"] += int(b.runs_off_bat == 4)
+        bat["sixes"] += int(b.runs_off_bat == 6)
+        if b.player_dismissed in batters:
+            batters[b.player_dismissed]["dismissal"] = b.wicket_type
+        spell = bowlers.setdefault(b.bowler, dict(id=b.bowler, name=DISPLAY.get(b.bowler, b.bowler),
+                                                  runs=0, balls=0, wickets=0))
+        spell["balls"] += int(b.is_legal)
+        spell["runs"] += b.runs_off_bat + b.wides + b.noballs
+        spell["wickets"] += int(b.is_bowler_wicket)
+        spell["overs"] = format_overs(spell["balls"])
+        score += b.total_runs
+        wickets += int(b.is_wicket_lost)
+        log.append(dict(over=b.over_number, stamp=b.overs_notation, mark=b.label,
+                        legal=b.is_legal, runs=b.total_runs, wicket=b.is_wicket_lost,
+                        kind=b.wicket_type, batter=bat["name"], bowler=spell["name"],
+                        score=score, wickets=wickets))
+    return dict(batters=list(batters.values()), bowlers=list(bowlers.values()), play=log)
+
+
+def extra_query(session, request, catalog):
+    """Quick stats beyond the three historical tools. Every claim carries its source."""
+    state = session.state()
+    intent = request.intent
+    game = catalog[state.match_id]
+    response = dict(turn_id=request.turn_id, snapshot_id=state.snapshot_id, intent=intent)
+    card = scorecard(session)
+    source = dict(match_id=state.match_id, date=state.date, batting_team=state.batting_team,
+                  bowling_team=state.bowling_team, venue=state.venue)
+    proof = f"{state.runs}/{state.wickets} at {state.overs_notation} overs · target {state.target}"
+    if intent == "venue":
+        prior = [m for m in catalog.values() if m["venue"] == game["venue"] and m["date"] < game["date"]]
+        if not prior:
+            return StatsResponse(**response, status="no_data", line="No earlier standard chases at this ground.")
+        results = session.archive.chase_snapshots
+        results = results.filter((results["cum_legal"] == 0) & results["match_id"].is_in([m["matchId"] for m in prior]))
+        evidence = results.sort("date", descending=True).to_dicts()
+        wins = sum(r["chase_won"] for r in evidence)
+        return StatsResponse(**response, status="ok", line=f"Chasing sides won {wins} of {len(prior)} here.",
+                             source_match_ids=[r["match_id"] for r in evidence],
+                             wins=wins, sample_size=len(prior),
+                             details=dict(rows=evidence, note=f"{game['venue']} · earlier standard chases."))
+    if intent == "situation":
+        if state.outcome:
+            line = f"{game['bat']} {state.outcome}."
+        else:
+            line = f"{game['bat']} need {state.runs_needed} off {state.balls_remaining} with {10 - state.wickets} wickets left."
+    elif intent == "recent":
+        balls = []
+        legal = 0
+        for ball in reversed(card["play"]):
+            balls.append(ball)
+            legal += int(ball["legal"])
+            if legal == 6:
+                break
+        if not balls:
+            return StatsResponse(**response, status="no_data", line="No deliveries yet. Step forward to start.")
+        runs = sum(b["runs"] for b in balls)
+        wickets = sum(b["wicket"] for b in balls)
+        line = f"{runs} runs, {wickets} wicket{'s' if wickets != 1 else ''} from the last {len(balls)} deliveries."
+        proof = " · ".join(b["mark"] for b in reversed(balls))
+    elif intent == "batter":
+        bat = next((p for p in card["batters"] if p["id"] == state.striker), None)
+        if not bat:
+            return StatsResponse(**response, status="no_data", line="Waiting for the next batter.")
+        line = f"{bat['name']} has {bat['runs']} off {bat['balls']}, including {bat['fours']} fours and {bat['sixes']} sixes."
+    else:
+        bowler = next((p for p in card["bowlers"] if p["id"] == state.bowler), None)
+        if not bowler:
+            return StatsResponse(**response, status="no_data", line="No balls bowled yet.")
+        line = f"{bowler['name']} has {bowler['wickets']} for {bowler['runs']} in {bowler['overs']} overs."
+    return StatsResponse(**response, status="ok", line=line, source_match_ids=[state.match_id],
+                         details=dict(rows=[dict(**source, summary=proof)], note="Current chase · played balls only."))

@@ -1,13 +1,12 @@
 # Two laptops, one build
 
-**Current assignment, 09:58 IST.** Codex is implementing the first non-voice build including replay, stats and console. Speech is on hold. Antigravity should read [C-002](handoff/CODEX.md) before editing these paths. The table below is the intended split after the initial handoff.
+**Current assignment under C-003 and A-004.** Codex owns integration, root docs, `web/` and `stats/` on main. Speech is on hold. Antigravity independently checks Phases 3–5 and reports findings through the handoff log.
 
 | Owner | Owns | First deliverable once authorized |
 | --- | --- | --- |
 | Codex | `speech/`, voice setup, audio input and playback, interruption, transcript events, tool calls, timing | Demonstrate a question and spoken reply against the shared contract. Report measured timing and what was simulated. |
 | Codex | Integration, shared decisions, root files, build plan, contract, demo checks, review of incoming commits | Confirm the interface with Antigravity, coordinate changes and verify both parts work together. |
-| Antigravity | `stats/`, local import, replay cursor, score calculation, historical queries, evidence | Return the checked 19.1 and 19.3 results for match 1359487, plus a second match. |
-| Antigravity | `web/`, visual design, replay controls, score strip, transcript, evidence and keyboard controls | Build the console against mock speech events. Wire it to the agreed interface once available. |
+| Antigravity | Independent API checks, browser QA and unseen evaluation | Test both matches, report source IDs, latency, failures and reproducible steps. Keep unseen wording private until testing. |
 | Human | Product choices, credentials on each device, voice consent, approval of new costs and portal submission | Give each agent its start instruction, review trade-offs and confirm the final demo. |
 
 Each agent owns tests and setup notes under its own directories. Agree on shared dependencies or root config edits before touching them. If work already exists elsewhere, coordinate before moving it.

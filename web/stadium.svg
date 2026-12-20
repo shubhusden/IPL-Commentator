@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="300" viewBox="0 0 1400 300" preserveAspectRatio="xMidYMax slice">
+<defs>
+  <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#102126"/><stop offset="1" stop-color="#326160"/></linearGradient>
+  <radialGradient id="wash"><stop stop-color="#ecffd4" stop-opacity=".65"/><stop offset="1" stop-color="#7dc7bc" stop-opacity="0"/></radialGradient>
+  <pattern id="crowd" width="37" height="17" patternUnits="userSpaceOnUse">
+    <path fill="#59706e" d="M0 1h10v3H0zM12 2h7v2h-7zM24 0h9v3h-9zM3 6h7v3H3zM17 6h10v3H17zM30 7h7v2h-7zM0 12h16v3H0zM22 13h4v2h-4z"/>
+    <path fill="#b1dfca" d="M14 1h2v2h-2zM27 7h3v2h-3zM10 13h2v2h-2z"/>
+  </pattern>
+  <pattern id="bulbs" width="7" height="6" patternUnits="userSpaceOnUse">
+    <rect x="1" y="1" width="4.6" height="3.7" rx="1" fill="#e1f9d9"/>
+  </pattern>
+  <g id="tower">
+    <path d="M-11 210L-6 17H6L11 210M-6 37L7 61L-8 80L9 100L-8 122L9 142L-10 162" stroke="#102325" stroke-width="4" fill="none"/>
+    <path d="M-36 13L-6 44M36 13L6 44" stroke="#102325" stroke-width="4"/>
+    <rect x="-45" y="-18" width="90" height="36" fill="url(#bulbs)" stroke="#456a68" stroke-width="1.5" rx="2"/>
+    <ellipse rx="160" ry="100" fill="url(#wash)"/>
+  </g>
+</defs>
+<path fill="url(#sky)" d="M0 0H1400V300H0z"/>
+<path d="M0 100Q700 288 1400 98V300H0Z" fill="#213c3f"/>
+<use href="#tower" transform="translate(36 47) rotate(-16)"/>
+<use href="#tower" transform="translate(530 82) scale(.68) rotate(-7)"/>
+<use href="#tower" transform="translate(933 69) scale(.73) rotate(10)"/>
+<use href="#tower" transform="translate(1350 32) rotate(14)"/>
+<g fill="none" stroke="#719995">
+  <path d="M0 121Q650 322 1400 110" stroke-width="42" stroke-dasharray="2 50"/>
+  <path d="M0 109Q650 299 1400 93" stroke-width="2"/>
+  <path d="M0 121Q650 325 1400 110" stroke-width="18"/>
+</g>
+<path d="M0 128Q650 337 1400 117V300H0Z" fill="#142b30"/>
+<path d="M0 143Q650 350 1400 136V300H0Z" fill="url(#crowd)"/>
+<path d="M0 196Q650 371 1400 176" stroke="#172c31" stroke-width="17" fill="none"/>
+<path d="M0 196Q650 371 1400 176" stroke="#acda95" stroke-width="4" stroke-dasharray="45 5" fill="none"/>
+</svg>

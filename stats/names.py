@@ -105,6 +105,7 @@ PLAYER_SPOKEN_NAMES: dict[str, str] = {
     "UT Yadav": "Umesh Yadav",
     "R Tewatia": "Tewatia",
     "Rashid Khan": "Rashid Khan",
+    "AB de Villiers": "de Villiers",
 }
 
 
@@ -144,6 +145,11 @@ def _match_against_pool(query_norm: str, pool: list[str]) -> list[str]:
     if exact:
         return sorted(set(exact))
 
+    # A nickname must not silently win over two matching surnames.
+    surnames = [p for p in pool if _norm(_strip_disambiguator(p)).endswith(" " + query_norm)]
+    if len(surnames) > 1:
+        return sorted(set(surnames))
+
     # 2. Spoken alias hit (if target is present in pool)
     alias_target = SPOKEN_ALIASES.get(query_norm)
     if alias_target and alias_target in pool:
@@ -159,7 +165,7 @@ def _match_against_pool(query_norm: str, pool: list[str]) -> list[str]:
             c_tokens = _norm(_strip_disambiguator(candidate)).split()
             if len(c_tokens) >= 2 and c_tokens[-1] == q_last:
                 c_first = c_tokens[0]
-                if c_first == q_first or q_first.startswith(c_first) or c_first.startswith(q_first[0]):
+                if c_first == q_first or c_first == q_first[:1]:
                     init_matches.append(candidate)
         if init_matches:
             return sorted(set(init_matches))

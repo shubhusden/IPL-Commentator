@@ -1,6 +1,6 @@
 # Speech, replay and console agreement
 
-**Proposed v1, pending acknowledgment from both laptops.** These names define a boundary for planning. No routes, services or providers are implemented. Reply through the [team handoffs](TEAM.md) before changing a shared field. Transport and library choices remain open.
+**Phase 3** runs a local FastAPI service and same-origin text console. Use `GET /matches`, `GET /replay/state`, `POST /replay/load`, `/replay/seek`, `/replay/step` and `/replay/reset`. The state contains `replay.snapshot_id`, match metadata and a visible-only scorecard. `POST /stats/query` accepts `turnId`, `snapshotId`, `intent` and optional names or reference ID. See the running service's `/docs` for schemas. The speech protocol below is proposed. No audio runs in this build.
 
 ## A single turn
 

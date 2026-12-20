@@ -108,19 +108,20 @@ def _chase_history(session: ReplaySession, req: StatsRequest) -> StatsResponse:
             winning_ids.append(mid)
 
         primary_batter: str | None = None
-        if won:
-            # Find the leading batter from the remaining balls of that winning chase.
+        if won and balls_req <= 6:
+            # Credit a player only for a finish faced entirely by that batter.
             tail = (
                 session.archive.deliveries.filter(
                     (pl.col("match_id") == mid)
                     & (pl.col("innings") == 2)
-                    & (pl.col("over") == 20)
                 )
+                .with_columns(pl.col("is_legal").cast(pl.Int64).cum_sum().alias("n"))
+                .filter(pl.col("n") - pl.col("is_legal").cast(pl.Int64) >= 120 - balls_req)
                 .group_by("batter")
                 .agg(pl.col("runs_off_bat").sum().alias("r"))
                 .sort("r", descending=True)
             )
-            if not tail.is_empty():
+            if tail.height == 1:
                 primary_batter = str(tail["batter"][0])
 
         evidence.append(
@@ -154,7 +155,8 @@ def _chase_history(session: ReplaySession, req: StatsRequest) -> StatsResponse:
         win_ev = next(ev for ev in evidence if ev.match_id == winning_ids[0])
         who = spoken_player_name(win_ev.primary_batter) if win_ev.primary_batter else short_team_name(win_ev.batting_team)
         team_short = short_team_name(win_ev.batting_team)
-        line = f"Once in {_num_word(sample_size)}. {who} did it for {team_short} in {win_ev.year}."
+        finish = f"{who} did it for {team_short}" if win_ev.primary_batter else f"{team_short} did it"
+        line = f"Once in {_num_word(sample_size)}. {finish} in {win_ev.year}."
     else:
         line = (
             f"{_num_word(wins, capitalize=True)} wins in {_num_word(sample_size)} earlier chases "
@@ -282,7 +284,8 @@ def _head_to_head(session: ReplaySession, req: StatsRequest) -> StatsResponse:
     bowler_short = spoken_player_name(bowler_id)
     d_word = "dismissal" if dismissals == 1 else "dismissals"
     line = (
-        f"{_num_word(runs, capitalize=True)} runs from {_num_word(balls)} balls, "
+        f"{_num_word(runs, capitalize=True)} {'run' if runs == 1 else 'runs'} "
+        f"from {_num_word(balls)} {'ball' if balls == 1 else 'balls'}, "
         f"{_num_word(dismissals)} {d_word}."
     )
     if dismissed_prev_ball:
@@ -394,9 +397,11 @@ def _prior_finish(session: ReplaySession, req: StatsRequest) -> StatsResponse:
     )
     if balls_remaining is not None and 0 < balls_remaining <= 12:
         start_legal = 120 - balls_remaining
-        tail_df = legal_inn2.filter(pl.col("cum_legal") > start_legal)
+        tail_df = legal_inn2.filter(
+            pl.col("cum_legal") - pl.col("is_legal").cast(pl.Int64) >= start_legal
+        )
     else:
-        tail_df = over20_df
+        tail_df = inn2_df.tail(6)
 
     if tail_df.is_empty():
         tail_df = over20_df
@@ -426,7 +431,7 @@ def _prior_finish(session: ReplaySession, req: StatsRequest) -> StatsResponse:
         is_tie=str(mrec["result"]).lower() == "tie",
         result=str(mrec["result"]),
         year=int(str(mrec["date"])[:4]),
-        primary_batter=str(tail_df["batter"][tail_df.height - 1]),
+        primary_batter=str(tail_df["batter"][0]) if tail_df["batter"].n_unique() == 1 else None,
         details={
             "sequence": sequence,
             "finalOverRows": int(over20_df.height),
@@ -499,7 +504,9 @@ def _closing_line(session: ReplaySession, req: StatsRequest) -> StatsResponse:
         last_prior = prior_df.row(prior_df.height - 1, named=True)
         prior_mid = int(last_prior["match_id"])
         source_ids.append(prior_mid)
-        if bool(last_prior["is_bowler_wicket"]) and sixes == n_balls and n_balls >= 2:
+        already_met = any(r.batter == batter_id and r.bowler == bowler_id
+                          for r in visible if r.over_number != final_over_num)
+        if not already_met and bool(last_prior["is_bowler_wicket"]) and sixes == n_balls and n_balls >= 2:
             line = (
                 f"{bowler_short} dismissed {batter_short} the last time they met. "
                 f"His next {_num_word(n_balls)} balls to {batter_short} all went for six."

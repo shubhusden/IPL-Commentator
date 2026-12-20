@@ -99,6 +99,7 @@ class ReplaySession:
 
     def _rotate_snapshot(self) -> str:
         """Always mint a fresh opaque ID on any load, step, seek, or return."""
+        self.clear_references()
         self._snapshot_id = _new_snapshot_id()
         return self._snapshot_id
 

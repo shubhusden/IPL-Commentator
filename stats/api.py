@@ -24,7 +24,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .loader import IPLArchive, load_archive
-from .models import MatchInfo, ReplayState, StatsRequest, StatsResponse
+from fastapi.staticfiles import StaticFiles
+
+from .console import extra_query, match_catalog, scorecard
+from .models import ReplayState, StatsRequest, StatsResponse
 from .names import spoken_player_name
 from .queries import execute_query
 from .replay import ReplaySession
@@ -105,6 +108,7 @@ class _ServiceState:
         self.default_notation = default_notation
         self.lock = threading.Lock()
         self.archive: IPLArchive | None = None
+        self.catalog = {}
         self.session: ReplaySession | None = None
         self._cached_chase: _CachedChase | None = None
 
@@ -113,14 +117,21 @@ class _ServiceState:
             return self.archive, self.session
 
         archive = load_archive(self.data_dir)
+        self.catalog = match_catalog(archive)
+        for mid, match in self.catalog.items():
+            match["featured"] = mid in FEATURED_MATCH_IDS
         session = ReplaySession(archive)
-        if archive.get_match_info(self.default_match_id) is not None:
+        if self.default_match_id in self.catalog:
             session.load_match(self.default_match_id)
             if self.default_notation is not None:
                 try:
                     session.seek_to_notation(self.default_notation)
                 except ValueError:
                     pass
+        elif self.catalog:
+            session.load_match(next(iter(self.catalog)))
+        else:
+            raise ValueError("No standard chases available for replay.")
         self.archive = archive
         self.session = session
         self._prepare_chase_cache(session)
@@ -162,8 +173,12 @@ class _ServiceState:
 
     def replay_payload(self, session: ReplaySession) -> dict[str, Any]:
         st = session.state()
+        visible = st.to_dict()
+        visible.pop("total_deliveries")
         return {
-            "replay": st.to_dict(),
+            "replay": visible,
+            "card": scorecard(session),
+            "match": self.catalog[st.match_id],
             "suggestion": _build_suggestion(st, session),
             "allowedReferenceMatchIds": sorted(session.allowed_reference_match_ids),
             "chasePreviewReady": (
@@ -185,33 +200,12 @@ def _build_suggestion(state: ReplayState, session: ReplaySession) -> str:
         return "How did he finish?"
     if state.runs_needed <= 36 and state.balls_remaining <= 12:
         return "Has anyone won from here?"
-    if state.striker and state.bowler:
+    if state.striker and state.bowler and state.legal_balls_bowled % 6:
         return (
             f"How did {spoken_player_name(state.striker)} do against "
             f"{spoken_player_name(state.bowler)} before today?"
         )
     return "Has anyone won from here?"
-
-
-def _match_summary_dict(info: MatchInfo) -> dict[str, Any]:
-    """Replay-safe match summary (explicitly omits winner, result, player_of_match)."""
-    return {
-        "matchId": info.match_id,
-        "season": info.season,
-        "date": info.date,
-        "matchNumber": info.match_number,
-        "venue": info.venue,
-        "city": info.city,
-        "team1": info.team1,
-        "team2": info.team2,
-        "battingTeam": info.second_innings_team,
-        "bowlingTeam": info.first_innings_team,
-        "firstInningsTotal": info.first_innings_total,
-        "target": info.first_innings_total + 1,
-        "secondInningsDeliveries": info.second_innings_deliveries,
-        "featured": info.match_id in FEATURED_MATCH_IDS,
-        "isReplay": True,
-    }
 
 
 def create_app(
@@ -272,50 +266,20 @@ def create_app(
         featured_only: bool = Query(default=False, alias="featuredOnly"),
         season: str | None = Query(default=None, max_length=16),
         search: str | None = Query(default=None, max_length=64),
-        limit: int = Query(default=50, ge=1, le=200),
+        limit: int = Query(default=50, ge=1, le=2000),
     ) -> dict[str, Any]:
         with service.lock:
-            archive, _session = service.ensure_loaded()
-
-            if featured_only:
-                infos = [
-                    info
-                    for mid in FEATURED_MATCH_IDS
-                    if (info := archive.get_match_info(mid)) is not None
-                ]
-            else:
-                infos = []
-                seen: set[int] = set()
-                for mid in FEATURED_MATCH_IDS:
-                    info = archive.get_match_info(mid)
-                    if info is not None:
-                        infos.append(info)
-                        seen.add(mid)
-                for info in archive.list_matches():
-                    if info.match_id not in seen:
-                        infos.append(info)
-
+            service.ensure_loaded()
+            items = [service.catalog[mid] for mid in FEATURED_MATCH_IDS if mid in service.catalog]
+            if not featured_only:
+                items.extend(m for mid, m in service.catalog.items() if mid not in FEATURED_MATCH_IDS)
             if season:
-                s_clean = season.strip()
-                infos = [i for i in infos if i.season == s_clean]
-
+                items = [m for m in items if m["season"] == season.strip()]
             if search:
-                needle = search.strip().lower()
-                infos = [
-                    i
-                    for i in infos
-                    if needle in i.team1.lower()
-                    or needle in i.team2.lower()
-                    or needle in i.venue.lower()
-                    or (i.city and needle in i.city.lower())
-                    or needle in str(i.match_id)
-                ]
-
-            return {
-                "matches": [_match_summary_dict(i) for i in infos[:limit]],
-                "total": len(infos),
-                "attribution": ATTRIBUTION_TEXT,
-            }
+                needle = search.strip().casefold()
+                keys = ("team1", "team2", "bat", "bowl", "date", "venue", "city", "matchId")
+                items = [m for m in items if any(needle in str(m[k] or "").casefold() for k in keys)]
+            return {"matches": items[:limit], "total": len(items), "attribution": ATTRIBUTION_TEXT}
 
     @app.get("/replay/state")
     def get_replay_state() -> dict[str, Any]:
@@ -327,15 +291,17 @@ def create_app(
     def load_replay_match(payload: LoadMatchPayload) -> dict[str, Any]:
         with service.lock:
             archive, session = service.ensure_loaded()
-            if archive.get_match_info(payload.matchId) is None:
+            if payload.matchId not in service.catalog:
                 raise HTTPException(
                     status_code=404,
                     detail=f"Match {payload.matchId} not found or lacks standard two innings.",
                 )
             try:
-                session.load_match(payload.matchId, cursor=payload.cursor or 0)
+                candidate = ReplaySession(archive)
+                candidate.load_match(payload.matchId, cursor=payload.cursor or 0)
                 if payload.notation is not None:
-                    session.seek_to_notation(payload.notation)
+                    candidate.seek_to_notation(payload.notation)
+                session = service.session = candidate
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -369,13 +335,13 @@ def create_app(
     def reset_replay(payload: ResetPayload | None = None) -> dict[str, Any]:
         with service.lock:
             _archive, session = service.ensure_loaded()
-            match_id = session.match_id
-            session.load_match(match_id, cursor=0)
             if payload and payload.notation is not None:
                 try:
                     session.seek_to_notation(payload.notation)
                 except ValueError as exc:
                     raise HTTPException(status_code=400, detail=str(exc)) from exc
+            else:
+                session.seek_to_cursor(0)
 
             service._prepare_chase_cache(session)
             return service.replay_payload(session)
@@ -416,6 +382,9 @@ def create_app(
                     details=base.details,
                 )
                 cached = True
+            elif payload.intent in {"venue", "bowler", "batter", "recent", "situation"} and session.verify_snapshot(payload.snapshotId):
+                request = StatsRequest(payload.turnId, payload.snapshotId, payload.intent)
+                response = extra_query(session, request, service.catalog)
             else:
                 response = execute_query(
                     session,
@@ -435,6 +404,9 @@ def create_app(
         out["cached"] = cached
         return out
 
+    web = Path(__file__).resolve().parent.parent / "web"
+    if web.is_dir():
+        app.mount("/", StaticFiles(directory=web, html=True), name="desk")
     return app
 
 

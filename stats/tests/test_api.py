@@ -38,6 +38,41 @@ def test_health_and_featured_matches_no_leakage(client):
         assert "player_of_match" not in item
 
 
+def test_catalog_and_visible_scorecard(client):
+    catalog = client.get("/matches?limit=2000").json()
+    assert catalog["total"] == len(catalog["matches"]) == 1192
+    assert all("secondInningsDeliveries" not in item for item in catalog["matches"])
+    view = client.post("/replay/load", json={"matchId": 1359487, "notation": "19.1"}).json()
+    state = view["replay"]
+    assert "total_deliveries" not in state
+    assert len(view["card"]["play"]) == state["cursor"]
+    assert view["card"]["play"][-1]["score"] == 177
+    striker = next(b for b in view["card"]["batters"] if b["id"] == state["striker"])
+    assert (striker["name"], striker["runs"], striker["balls"]) == ("Rinku Singh", 18, 16)
+    for intent in ("batter", "bowler", "recent", "situation", "venue"):
+        res = client.post("/stats/query", json={
+            "intent": intent, "turnId": intent, "snapshotId": state["snapshot_id"]
+        }).json()
+        assert res["status"] == "ok"
+        assert res["sourceMatchIds"]
+        if intent == "venue":
+            assert all(e["date"] < state["date"] for e in res["details"]["rows"])
+    # Invalid load leaves the active position intact.
+    assert client.post("/replay/load", json={"matchId": 1304086, "notation": "99.9"}).status_code == 400
+    assert client.get("/replay/state").json()["replay"]["snapshot_id"] == state["snapshot_id"]
+
+
+def test_rewind_clears_finish_evidence(client):
+    view = client.post("/replay/load", json={"matchId": 1359487, "notation": "19.3"}).json()
+    client.post("/stats/query", json={"turnId": "start", "intent": "chase_history",
+                                      "snapshotId": view["replay"]["snapshot_id"]})
+    earlier = client.post("/replay/seek", json={"notation": "19.1"}).json()
+    assert earlier["allowedReferenceMatchIds"] == []
+    denied = client.post("/stats/query", json={"turnId": "new", "intent": "prior_finish",
+                          "referenceMatchId": 981005, "snapshotId": earlier["replay"]["snapshot_id"]}).json()
+    assert denied["status"] == "error"
+
+
 def test_full_kkr_contract_flow_via_http(client):
     # Reset cleanly to 1359487 at 19.1
     st_res = client.post("/replay/load", json={"matchId": 1359487, "notation": "19.1"})

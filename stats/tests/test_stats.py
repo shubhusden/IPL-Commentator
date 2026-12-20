@@ -26,6 +26,10 @@ def test_archive_counts(archive):
     assert archive.matches.height == 1243
     assert archive.deliveries.height == 295732
     assert archive.match_players.height == 27909
+    # All out at 19.1, so the losing side cannot supply a live five-ball sample.
+    table = archive.chase_snapshots
+    assert table.filter((table["match_id"] == 336000) & (table["balls_left"] == 5)).is_empty()
+    assert table["balls_left"].min() == 1
 
 
 def test_kkr_replay_19_1_and_19_3_and_prior_finish(archive):

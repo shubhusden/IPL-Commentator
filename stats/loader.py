@@ -239,7 +239,7 @@ def load_archive(data_dir: str | Path | None = None) -> IPLArchive:
         .agg(
             [
                 pl.col("total_runs").sum().alias("inn1_runs"),
-                pl.col("over").max().alias("inn1_max_over"),
+                pl.col("is_legal").sum().alias("first_legal"),
                 pl.col("is_wicket_lost").sum().alias("inn1_wickets"),
             ]
         )
@@ -249,18 +249,26 @@ def load_archive(data_dir: str | Path | None = None) -> IPLArchive:
         ["match_id", "date", "venue", "winner", "result", "method"]
     ).with_columns(pl.col("date").str.slice(0, 4).cast(pl.Int64).alias("year"))
 
-    chase_snapshots = (
+    # Restrict the index to standard chases whose endpoints can be reconciled.
+    # A shortened game can reach over 20 without having 120 legal balls.
+    chases = (
         deliveries.filter(pl.col("innings") == 2)
         .join(match_meta, on="match_id", how="inner", suffix="_match")
         .join(inn1_summary, on="match_id", how="inner")
         .filter(
             pl.col("method").is_null()
             & (pl.col("result").fill_null("").str.to_lowercase() != "no result")
-            & ((pl.col("inn1_max_over") == 20) | (pl.col("inn1_wickets") == 10))
+            & (pl.col("first_legal") <= STANDARD_INNINGS_BALLS)
+            & ((pl.col("first_legal") == STANDARD_INNINGS_BALLS) | (pl.col("inn1_wickets") == 10))
         )
+        .sort(["match_id", "over", "ball_in_over"])
         .with_columns(
             [
                 (pl.col("inn1_runs") + 1).alias("target"),
+                pl.col("is_legal").sum().over("match_id").alias("final_legal"),
+                pl.col("is_wicket_lost").sum().over("match_id").alias("final_wickets"),
+                pl.col("total_runs").sum().over("match_id").alias("final_runs"),
+                pl.col("over").shift(-1).over("match_id").is_not_null().alias("still_playing"),
                 pl.col("total_runs").cum_sum().over("match_id").alias("cum_runs"),
                 pl.col("is_legal").cast(pl.Int64).cum_sum().over("match_id").alias("cum_legal"),
             ]
@@ -280,10 +288,28 @@ def load_archive(data_dir: str | Path | None = None) -> IPLArchive:
             .alias("chase_won")
         )
         .filter(
-            pl.col("is_legal")
-            & (pl.col("runs_needed") > 0)
-            & (pl.col("balls_left") >= 0)
+            (pl.col("final_legal") <= STANDARD_INNINGS_BALLS)
+            & ((pl.col("final_runs") >= pl.col("target")) == pl.col("chase_won"))
+            & (pl.col("chase_won") | (pl.col("final_legal") == STANDARD_INNINGS_BALLS)
+               | (pl.col("final_wickets") == 10))
         )
+    )
+    # Include the initial target, before any opening extras. Never index an
+    # already completed chase at the ball on which the last wicket fell.
+    chase_snapshots = (
+        pl.concat([
+            chases.unique(subset=["match_id"], keep="first").with_columns(
+                pl.lit(0, dtype=chases.schema["cum_runs"]).alias("cum_runs"),
+                pl.lit(0, dtype=pl.Int64).alias("cum_legal"),
+                pl.col("target").alias("runs_needed"),
+                pl.lit(STANDARD_INNINGS_BALLS, dtype=pl.Int64).alias("balls_left"),
+            ),
+            chases.filter(
+            pl.col("is_legal") & pl.col("still_playing")
+            & (pl.col("runs_needed") > 0)
+            & (pl.col("balls_left") > 0)
+            ),
+        ])
         .select(
             [
                 "match_id",
