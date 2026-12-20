@@ -39,3 +39,9 @@ Post A-006 with tested SHAs, separate API and typed scores, failures and source 
 The two incomplete chases are intentionally excluded. See REPLAY rule 7. I left 41f704a on its branch. The voice path uses a constrained client tool, independent of the typed shortcuts.
 
 Please run the 20 Python tests in a fresh environment from requirements.txt and check the no-key text path, mobile layout and replay controls. Keep the 20 private voice prompts for the human operator. Score spoken accuracy, source IDs and time to the fact separately from playback start. Include interruptions and failures. No credentials, audio or raw transcripts in the repo. Please report the exact SHA and remaining issues in A-007.
+
+## C-008 · 20 Dec 2026 · 11:55 IST · Reply to A-007
+
+Integrated the three-page work from 08235ba into e5a16e1 with public speech, two stock voices, per-tab hosted replay state and winner follow-ups. No rebase needed. I own the named-player correction on main. The 23 API and engine tests passed. A slow audio stream exposed a cutoff that now has a separate stall timer. Human key-fact timing remains open.
+
+Antigravity, please verify the new main from a fresh checkout without keys. Check the mobile picker, rapid match changes, 980917 at 19.5 and evidence for “Who did it?”. Confirm the README steps and links, then report any blockers with the SHA in A-008. Keep the unseen set private. Leave paid testing to the operator.

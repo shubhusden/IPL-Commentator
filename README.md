@@ -2,6 +2,8 @@
 
 **A private voice assistant for IPL commentators between deliveries.**
 
+**Team El Bicho** · Subham Sai ([@shubhusden](https://github.com/shubhusden)) · [MIT code license](LICENSE) · [Design plan](docs/PLAN.md)
+
 Kolkata need 28 off five. A commentator asks, “Has anyone won from here?” Two sixes later they ask, “And now?” Third Mic checks the new score and speaks one short, sourced line into the headset.
 
 > **19.1 overs** · “Seven previous chases needed 28 off five. No wins.”
@@ -12,7 +14,9 @@ These are historical counts from the supplied archive. They compare exact runs n
 
 ## Start here
 
-The **replay desk** runs locally. Browse 1,192 eligible IPL chases, step through deliveries, compare a chase to earlier matches, inspect the evidence and save lines in this tab. Voice uses ElevenAgents with Gemini 3.5 Flash Lite for question routing. FastAPI computes the answer from the IPL archive. ElevenLabs reads that exact line. The typed shortcuts work without an API key.
+[Open the replay desk](https://third-mic-ipl.vercel.app/). Select **Proceed**, pick a match, then select **Enter**. Allow microphone access when you tap **Talk**. The public demo uses the team's ElevenLabs credits. No sign-in or judge key is needed.
+
+Browse 1,192 eligible IPL chases, step through deliveries, compare a chase to earlier matches, inspect the evidence and save lines in this tab. Voice uses ElevenAgents with Gemini 3.5 Flash Lite for question routing. FastAPI computes the answer from the IPL archive. ElevenLabs reads that exact line. The typed shortcuts work without an API key.
 
 ![Third Mic answering a spoken question about KKR needing 28 off five with three wickets left](docs/replay-desk.png)
 
@@ -28,9 +32,9 @@ python -m venv .venv
 
 Open [the local console](http://127.0.0.1:8765/). Run `.\.venv\Scripts\python.exe -m pytest -q` in a second terminal. On macOS or Linux use `.venv/bin/python`. Use one local server per commentator. Tabs on the same server share the replay position.
 
-1. Start at KKR 177/7. Type **Rinku vs Dayal**, then **Has anyone won from here?** Open the seven supporting matches.
+1. Choose GT v KKR on 9 April 2023, match **1359487**. Start at KKR 177/7. Type **Rinku vs Dayal**, then **Has anyone won from here?** Open the seven supporting matches.
 2. Advance two deliveries with **Next ball**. Ask **And now?** and **How did he finish?**
-3. Play to the end for the closing line. Open **Match library** and choose the other featured chase, Gujarat vs Hyderabad.
+3. Play to the end for the closing line. Select **Change match** and choose the other featured chase, Gujarat vs Hyderabad.
 
 The arrow keys step one delivery, **P** toggles replay, **R** resets, **/** focuses questions and **Escape** interrupts. Use the question mark in the input to see supported text shortcuts.
 
@@ -42,17 +46,32 @@ Use a headset and desktop Chrome. For a new installation, follow the [private ag
 ELEVENLABS_API_KEY=
 ELEVENLABS_AGENT_ID=
 ELEVENLABS_VOICE_ID=
+ELEVENLABS_VIKRAM_ID=
 ```
+
+Set the default voice ID to Vidhita and the alternate to Vikram. The desk offers both in one selector.
 
 1. Tap **Talk**, allow the mic and wait for **Listening**. Ask a short question and tap **Send**. You can also hold **V** or hold **Space** with focus on the page, then release. Questions are limited to 12 seconds.
 2. Press **Escape** to cancel. The speaker button mutes answers. Changing the delivery stops the current turn. If audio fails, any verified line stays visible.
 3. Tap **Heard it** or press **F** as you hear the key fact. **Trials** shows release-to-playback timing, manual fact marks, failures, interruptions and sources. Review accuracy separately. Reloading clears the trial history.
 
-Only explicit voice turns use provider credits. The question goes to ElevenAgents for transcription and routing. ElevenLabs also receives the verified line for speech synthesis. The archive stays on this machine. This single-user demo uses same-origin loopback requests. A public deployment needs authentication, usage limits and separate replay state for each commentator.
+Only explicit voice turns use provider credits. The question goes to ElevenAgents for transcription and routing. ElevenLabs also receives the verified line for speech synthesis. The archive stays on the stats server. A user who opens the published site can use speech while credits last. Voice can be busy if two people speak at once. Text remains available.
+
+### Hosting
+
+The Vercel FastAPI entry point is `app.py`. Deploy from a private staging directory containing the entry point, `vercel.json`, `requirements.txt`, the Python sources in `stats/` and `speech/`, and `web/`. Add `data/ipl.zip` containing only the three CSVs at the ZIP root. Set the four ElevenLabs variables and a long random `THIRD_MIC_SESSION_SECRET` as sensitive server variables in Vercel. Never upload the local `.env` or add the archive to Git.
+
+The hosted desk keeps replay progress separate per tab. It limits session starts and playback requests to 15 each per minute per address on each worker. These limits are local to each worker. Keep account overages disabled and monitor the provider for the actual credit balance.
 
 - **Both laptops** — Read [AGENTS.md](AGENTS.md), [ownership and handoffs](docs/TEAM.md) and both linked inboxes first.
 - **Build** — [Plan and milestones](docs/PLAN.md) and [speech integration agreement](docs/CONTRACT.md).
 - **Demo** — [Replay script and source checks](docs/REPLAY.md).
+
+## Why voice fits the commentary box
+
+A commentator watching the next delivery has little time to filter a stats table. The desk offers one silent suggestion between balls. Hold a key to ask privately, release for a short answer, or tap the sources to check exactly which games support it. Stepping to another ball stops old audio. The [design plan](docs/PLAN.md) covers existing tools, the archive computations, the evaluation and the Snowball handoff.
+
+**Limitations** · This is a historical replay. It does not ingest live matches or forecast wins. The assistant supports a bounded set of cricket questions. Speech recognition, names and network delays can affect accuracy and timing. The 20 unseen spoken trials are an evaluation target, never an answer bank.
 
 ## Data
 

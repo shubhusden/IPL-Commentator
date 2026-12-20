@@ -22,6 +22,10 @@ For the 28-off-five check, the seven matches are `501237`, `598035`, `829751`, `
 
 Open Gujarat Titans vs Sunrisers Hyderabad, 27 April 2022, match `1304086`. At 19.0 overs Gujarat are 174/5 chasing 196. Of nine earlier sides needing exactly 22 from six, none won. Let the judge advance the over. Only at the end reveal the sequence of 6, 1, 6, 0, 6, 6 and the five-wicket win.
 
+## Multiple winning chases
+
+Open Mumbai Indians v Gujarat Lions, match `980917`, and move to 19.5. The target is one run from one ball. The comparison has eight wins from nine earlier chases. Ask “Who did it?” by voice or text. Expect Rajasthan and Punjab twice each, then Chennai, Deccan, Kolkata and Mumbai once each. Open the evidence to check exactly eight winning rows dated before 16 April 2016. Step back to verify that the previous comparison no longer supplies the answer.
+
 ## Counting rules
 
 1. Join on `match_id`. Order numerically by innings, over and ball in over. The CSV counts overs from one. Derive scorecard notation from completed legal balls. Wides and no-balls add runs without consuming a legal delivery.
