@@ -1,7 +1,10 @@
 """Build scorecards and text cues from the visible part of the replay."""
 
+import polars as pl
+
 from .loader import format_overs
 from .models import StatsResponse
+from .names import resolve_player
 
 TEAM_CODES = {
     "Royal Challengers Bangalore": "RCB", "Royal Challengers Bengaluru": "RCB",
@@ -81,6 +84,35 @@ def scorecard(session):
     return dict(batters=list(batters.values()), bowlers=list(bowlers.values()), play=log)
 
 
+def _earlier_player_figures(session, response, player, role):
+    """Use regular innings strictly before the replay, with a row for each source."""
+    cutoff = session.state().date
+    batting = role == "batter"
+    measure = "runs_off_bat" if batting else "is_bowler_wicket"
+    unit = "runs" if batting else "wickets"
+    prior = session.archive.deliveries.filter(
+        (pl.col("date") < cutoff) & (pl.col("innings") <= 2) & (pl.col(role) == player)
+    )
+    name = DISPLAY.get(player, player)
+    if prior.is_empty():
+        return StatsResponse(**response, status="no_data", line=f"No earlier {role} figures for {name}.")
+    by_match = (
+        prior.group_by("match_id", "date", "batting_team", "bowling_team")
+        .agg(pl.col(measure).sum().alias("total"))
+        .sort(["date", "match_id"], descending=True)
+    )
+    total = by_match["total"].sum()
+    rows = by_match.to_dicts()
+    for row in rows:
+        row["summary"] = f"{name} · {row['total']} {unit}"
+    return StatsResponse(
+        **response, status="ok", line=f"{name} had {total:,} IPL {unit} before this match.",
+        source_match_ids=sorted(by_match["match_id"].to_list()),
+        details={"player": player, unit: total, "rows": rows, "cutoffDate": cutoff,
+                 "note": f"{name} · earlier IPL matches in the archive. Super overs excluded."},
+    )
+
+
 def extra_query(session, request, catalog):
     """Quick stats beyond the three historical tools. Every claim carries its source."""
     state = session.state()
@@ -91,6 +123,24 @@ def extra_query(session, request, catalog):
     source = dict(match_id=state.match_id, date=state.date, batting_team=state.batting_team,
                   bowling_team=state.bowling_team, venue=state.venue)
     proof = f"{state.runs}/{state.wickets} at {state.overs_notation} overs · target {state.target}"
+    player = state.striker if intent == "batter" else state.bowler
+    if intent in {"batter", "bowler"} and (request.batter or request.bowler):
+        asked = request.batter if intent == "batter" else request.bowler
+        if not asked or (request.batter and request.bowler):
+            return StatsResponse(**response, status="clarify", line="Which player and role do you mean?")
+        historical = [p for p, first in session.archive.player_first_date.items() if first < state.date]
+        resolved = resolve_player(asked, active_roster=session.active_roster(), historical_players=historical)
+        if resolved.status != "ok":
+            return StatsResponse(**response, status=resolved.status, candidates=resolved.candidates,
+                                 line="Which player? Please give the full name." if resolved.candidates
+                                 else "I couldn't match that name before this replay. Try the full name.")
+        player = resolved.player_id
+        if not any(row["id"] == player for row in card[intent + "s"]):
+            if player in session.active_roster():
+                name = DISPLAY.get(player, player)
+                return StatsResponse(**response, status="no_data",
+                                     line=f"No {intent} figures for {name} in this chase yet.")
+            return _earlier_player_figures(session, response, player, intent)
     if intent == "venue":
         prior = [m for m in catalog.values() if m["venue"] == game["venue"] and m["date"] < game["date"]]
         if not prior:
@@ -123,15 +173,20 @@ def extra_query(session, request, catalog):
         line = f"{runs} runs, {wickets} wicket{'s' if wickets != 1 else ''} from the last {len(balls)} deliveries."
         proof = " · ".join(b["mark"] for b in reversed(balls))
     elif intent == "batter":
-        bat = next((p for p in card["batters"] if p["id"] == state.striker), None)
+        bat = next((p for p in card["batters"] if p["id"] == player), None)
         if not bat:
             return StatsResponse(**response, status="no_data", line="Waiting for the next batter.")
-        line = f"{bat['name']} has {bat['runs']} off {bat['balls']}, including {bat['fours']} fours and {bat['sixes']} sixes."
+        fours = "four" if bat["fours"] == 1 else "fours"
+        sixes = "six" if bat["sixes"] == 1 else "sixes"
+        line = (f"{bat['name']} has {bat['runs']} off {bat['balls']}, "
+                f"including {bat['fours']} {fours} and {bat['sixes']} {sixes}.")
+        proof = line
     else:
-        bowler = next((p for p in card["bowlers"] if p["id"] == state.bowler), None)
+        bowler = next((p for p in card["bowlers"] if p["id"] == player), None)
         if not bowler:
             return StatsResponse(**response, status="no_data", line="No balls bowled yet.")
         line = f"{bowler['name']} has {bowler['wickets']} for {bowler['runs']} in {bowler['overs']} overs."
+        proof = line
     return StatsResponse(**response, status="ok", line=line, source_match_ids=[state.match_id],
                          details=dict(rows=[dict(**source, summary=proof)], note="Current chase · played balls only."))
 
@@ -152,8 +207,6 @@ def team_head_to_head(archive, match_id: int, limit: int = 25) -> dict | None:
     distinct franchises (e.g., Deccan Chargers vs Sunrisers Hyderabad) separate.
     Never includes the active match, same-day games, or future dates.
     """
-    import polars as pl
-
     target_df = archive.matches.filter(pl.col("match_id") == match_id)
     if target_df.is_empty():
         return None

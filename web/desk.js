@@ -470,12 +470,28 @@ function isWinnerQuestion(input) {
     || /^(?:name|list) (?:the|those)(?: \w+)? (?:teams|winners)$/.test(q)
     || /^(?:what|which) teams?(?: were (?:they|those))?$/.test(q);
 }
+// Keep explicit names even when a speech tool omits the optional player field.
+function namedFigures(input, role) {
+  const q = input.toLowerCase().replace(/[’']s\b/g,"").replace(/[^\p{L} ]/gu," ").replace(/\s+/g," ").trim();
+  if(!q || /\b(against|vs|versus|matchup|dismissed|future|predict|will)\b/.test(q)) return;
+  const names = [...(current.playerAliases || []),
+    ...current.card.batters.map(p=>p.name.toLowerCase()),
+    ...current.card.bowlers.map(p=>p.name.toLowerCase())];
+  const name = names.sort((a,b)=>b.length-a.length).find(n=>(" "+q+" ").includes(" "+n+" "));
+  if(!name) return;
+  const intent = /\b(bowler|bowling|spell|wickets)\b/.test(q) ? "bowler" :
+    /\b(batter|batting|runs|scored|score|fours|sixes)\b/.test(q) ? "batter" : role || "batter";
+  return {intent,[intent]:name};
+}
+
 function parse(input) {
   const q = input.toLowerCase().replace(/[—–]/g," ").replace(/\s+/g," ").replace(/[?.!]+$/,"").trim();
   if(/^(and now|now|how about now|what about now|again|repeat|same question)$/.test(q)) return lastAsk || {intent:"chase_history"};
   if(isWinnerQuestion(q)) return {intent:"chase_winners"};
   const names = q.match(/^(?:how (?:did|has|does|had) )?(.+?)(?: do| done| perform| performed| fare| fared)? (?:vs\.?|versus|against) (.+?)(?: before today| today| historically| in the ipl)?$/);
   if(names) return {intent:"head_to_head", batter:names[1], bowler:names[2]};
+  const player = namedFigures(q);
+  if(player) return player;
   const rules = [
     ["recent", /last (?:six|6)(?: (?:balls|deliveries))?|momentum|recent/],
     ["prior_finish", /how (did|was).*(finish|end|do it)|winning sequence/],
@@ -546,10 +562,13 @@ function startTurn() {
   const r=current.replay;
   return {id:r.snapshot_id,turnId:String(++serial),at:current.match.bat+" · "+r.overs_notation};
 }
-async function voiceLookup(tool,snapshot,signal) {
+async function voiceLookup(tool,snapshot,signal,transcript) {
   const r=current.replay;
   if(snapshot.id!==r.snapshot_id) return;
-  const payload=tool.intent==="repeat"?lastAsk||{intent:"chase_history"}:tool;
+  const role=["batter","bowler"].includes(tool.intent) ? tool.intent : undefined;
+  const explicit = (role || ["clarify","cue","situation"].includes(tool.intent)) &&
+    namedFigures(transcript || "",role);
+  const payload=explicit || (tool.intent==="repeat"?lastAsk||{intent:"chase_history"}:tool);
   let {intent,batter,bowler}=payload;
   if(intent==="cue") intent=r.is_innings_complete?"closing_line":r.cursor?"recent":"situation";
   if(intent==="head_to_head"){
@@ -626,7 +645,7 @@ function pin() {
 }
 function examples() {
   modal("Supported questions",'<p>Text shortcuts · choose one to run it now.</p>'
-    + [...Object.values(prompts), "Rinku vs Dayal", "Last 6 balls", "Balls left", "And now?"].map(x => '<button type="button" class="row">'+esc(x)+'</button>').join(""));
+    + [...Object.values(prompts), "Virat Kohli", "Rinku vs Dayal", "Last 6 balls", "Balls left", "And now?"].map(x => '<button type="button" class="row">'+esc(x)+'</button>').join(""));
   $("content").querySelectorAll("button").forEach(b => b.onclick = () => {$("modal").close(); query(parse(b.textContent), false, b.textContent)});
 }
 

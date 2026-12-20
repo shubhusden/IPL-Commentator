@@ -82,7 +82,7 @@ export function bindVoice({begin,lookup,isWinnerQuestion,showTrials,icon}) {
     t.answered=true;
     endCall(t);
     status("Checking the replay…");
-    const result=await lookup(t.tool,t.snapshot,t.abort.signal);
+    const result=await lookup(t.tool,t.snapshot,t.abort.signal,t.log.transcript);
     if(!alive(t)) return;
     if(!result || result.snapshotId!==t.snapshot.id || result.status==="stale"){
       finish(t,"Replay moved · Ask again","stale");

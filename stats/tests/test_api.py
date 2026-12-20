@@ -465,3 +465,27 @@ def test_hosted_desks_isolate_replays_and_protect_playback(monkeypatch, voice_de
         for _ in range(14):
             assert tc.post("/speech/session", headers=headers).status_code == 200
         assert tc.post("/speech/session", headers=headers).status_code == 429
+
+
+def test_player_name_survives_text_and_voice_lookup(client, voice_desk):
+    headers, req, calls = voice_desk
+    for endpoint in ("/stats/query", "/speech/lookup"):
+        def figures(role, player=None):
+            body = dict(req, intent=role)
+            if player:
+                body[role] = player
+            return client.post(endpoint, headers=headers, json=body).json()
+
+        kohli = figures("batter", "Virat Kohli")
+        assert kohli["line"] == "Virat Kohli had 6,727 IPL runs before this match."
+        rows = kohli["details"]["rows"]
+        assert len(kohli["sourceMatchIds"]) == len(rows) == 217
+        assert all(row["date"] < "2023-04-09" for row in rows)
+        assert sum(row["total"] for row in rows) == 6727
+        assert figures("batter", "Virat")["line"] == kohli["line"]
+        assert "Rinku Singh has 18 off 16" in figures("batter")["line"]
+        assert "83 off" in figures("batter", "Venkatesh Iyer")["line"]
+        assert "Rashid Khan" in figures("bowler", "Rashid Khan")["line"]
+        assert figures("batter", "Unknown Player")["status"] == "no_data"
+        assert figures("batter", "Kohli")["status"] == "clarify"
+    assert not calls

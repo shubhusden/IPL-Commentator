@@ -27,13 +27,14 @@ from fastapi.staticfiles import StaticFiles
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from speech.service import Playback, Speech, config, require_desk
+from speech import service as speech_service
+from speech.service import Playback, Speech, require_desk
 
 from .loader import IPLArchive, load_archive
 
 from .console import extra_query, match_catalog, scorecard, team_head_to_head
 from .models import ReplayState, StatsRequest, StatsResponse
-from .names import spoken_player_name
+from .names import SPOKEN_ALIASES, spoken_player_name
 from .queries import execute_query
 from .replay import ReplaySession
 
@@ -181,8 +182,12 @@ class _ServiceState:
         st = session.state()
         visible = st.to_dict()
         visible.pop("total_deliveries")
+        roster = set(session.active_roster())
+        aliases = [name for name, player in SPOKEN_ALIASES.items()
+                   if player in roster or session.archive.player_first_date.get(player, "9999") < st.date]
         return {
             "replay": visible,
+            "playerAliases": aliases,
             "card": scorecard(session),
             "match": self.catalog[st.match_id],
             "suggestion": _build_suggestion(st, session),
@@ -493,7 +498,8 @@ def create_app(
                 )
                 cached = True
             elif payload.intent in {"venue", "bowler", "batter", "recent", "situation"} and session.verify_snapshot(payload.snapshotId):
-                query = StatsRequest(payload.turnId, payload.snapshotId, payload.intent)
+                query = StatsRequest(payload.turnId, payload.snapshotId, payload.intent,
+                                     batter=payload.batter, bowler=payload.bowler)
                 response = extra_query(session, query, service.catalog)
             else:
                 response = execute_query(
@@ -517,7 +523,7 @@ def create_app(
     @app.get("/speech/status")
     def voice_status(response: Response):
         response.headers["Cache-Control"] = "no-store"
-        return {"configured": all(config())}
+        return {"configured": all(speech_service.config())}
 
     voice = APIRouter(prefix="/speech", dependencies=[Depends(require_desk)])
     voice.post("/session")(speech.connect)
