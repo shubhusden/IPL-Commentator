@@ -56,7 +56,7 @@ const NOISE_WORDS = new Set(["vs","v","versus","and","at","on","in","the","match
 
 let matches = [], catalogReady = false, currentPage = "welcome";
 let filteredMatches = [], selectedMatchId = null, activeResultIdx = -1;
-let current, teamHistory = null, answer, lastAsk, timer, busy = false, speed = 1, serial = 0, request;
+let current, teamHistory = null, answer, lastAsk, mode = "replay", timer, busy = false, speed = 1, serial = 0, request;
 let navigation = new AbortController();
 let saved = [];
 try {saved = JSON.parse(sessionStorage.getItem("savedLines") || "[]")} catch {}
@@ -379,6 +379,8 @@ function render() {
   answer = null;
   text("answer","Checking the archive…");
   text("query-label","Replay · "+r.overs_notation);
+  $("understood").hidden = true;
+  text("understood","");
   $("proof").hidden = $("follow").hidden = true;
   $("copy").disabled = $("pin").disabled = true;
 }
@@ -458,7 +460,8 @@ function drawChart(play) {
 // ── CHATBOT / QUESTIONS ──────────────────────────────────────────────────────
 const prompts = {
   chase_history:"Has anyone won from here?", head_to_head:"Head to head", recent:"Last six",
-  venue:"Venue history", batter:"Batter figures", bowler:"Bowler figures", situation:"Match equation",
+  venue:"Venue history", player_statistics:"Player stats", match_player:"Match figures",
+  batter:"Batter figures", bowler:"Bowler figures", situation:"Match equation",
   chase_winners:"Who did it?", prior_finish:"How did he finish?", closing_line:"Give me a closing line"
 };
 function isWinnerQuestion(input) {
@@ -470,46 +473,22 @@ function isWinnerQuestion(input) {
     || /^(?:name|list) (?:the|those)(?: \w+)? (?:teams|winners)$/.test(q)
     || /^(?:what|which) teams?(?: were (?:they|those))?$/.test(q);
 }
-// Keep explicit names even when a speech tool omits the optional player field.
-function namedFigures(input, role) {
-  const q = input.toLowerCase().replace(/[’']s\b/g,"").replace(/[^\p{L} ]/gu," ").replace(/\s+/g," ").trim();
-  if(!q || /\b(against|vs|versus|matchup|dismissed|future|predict|will)\b/.test(q)) return;
-  const names = [...(current.playerAliases || []),
-    ...current.card.batters.map(p=>p.name.toLowerCase()),
-    ...current.card.bowlers.map(p=>p.name.toLowerCase())];
-  const name = names.sort((a,b)=>b.length-a.length).find(n=>(" "+q+" ").includes(" "+n+" "));
-  if(!name) return;
-  const intent = /\b(bowler|bowling|spell|wickets)\b/.test(q) ? "bowler" :
-    /\b(batter|batting|runs|scored|score|fours|sixes)\b/.test(q) ? "batter" : role || "batter";
-  return {intent,[intent]:name};
-}
-
-function parse(input) {
-  const q = input.toLowerCase().replace(/[—–]/g," ").replace(/\s+/g," ").replace(/[?.!]+$/,"").trim();
-  if(/^(and now|now|how about now|what about now|again|repeat|same question)$/.test(q)) return lastAsk || {intent:"chase_history"};
-  if(isWinnerQuestion(q)) return {intent:"chase_winners"};
-  const names = q.match(/^(?:how (?:did|has|does|had) )?(.+?)(?: do| done| perform| performed| fare| fared)? (?:vs\.?|versus|against) (.+?)(?: before today| today| historically| in the ipl)?$/);
-  if(names) return {intent:"head_to_head", batter:names[1], bowler:names[2]};
-  const player = namedFigures(q);
-  if(player) return player;
-  const rules = [
-    ["recent", /last (?:six|6)(?: (?:balls|deliveries))?|momentum|recent/],
-    ["prior_finish", /how (did|was).*(finish|end|do it)|winning sequence/],
-    ["closing_line", /clos(ing|e)|wrap up/],
-    ["cue", /give me|interesting|insight|dead air/],
-    ["head_to_head", /head.to.head|h2h|matchup|these two/],
-    ["venue", /venue|ground|stadium/],
-    ["bowler", /bowler|spell|bowling/],
-    ["batter", /batter|striker|batting|how many sixes/],
-    ["chase_history", /won from|history|anyone|chase|precedent|how often|ever won/],
-    ["situation", /need|target|equation|score|left/]
-  ];
-  return {intent:rules.find(([,test]) => test.test(q))?.[0]};
+function setMode(next) {
+  mode = next === "archive" ? "archive" : "replay";
+  $("mode-replay").classList.toggle("active", mode === "replay");
+  $("mode-replay").setAttribute("aria-pressed", String(mode === "replay"));
+  $("mode-archive").classList.toggle("active", mode === "archive");
+  $("mode-archive").setAttribute("aria-pressed", String(mode === "archive"));
+  toast(mode === "archive" ? "Archive mode · full IPL dataset through May 2026" : "Replay mode · strictly before this match date");
 }
 function show(response,label) {
   const r = current.replay;
   answer = response;
-  text("query-label", label+"  /  "+r.overs_notation);
+  const scopeTag = response.details?.scope === "archive" ? "Archive" : r.overs_notation;
+  text("query-label", (label || prompts[response.intent] || "Third Mic")+"  /  "+scopeTag);
+  const understood = response.details?.understood || "";
+  text("understood", understood ? "Understood: "+understood : "");
+  $("understood").hidden = !understood;
   text("answer", answer.line);
   const n = answer.sourceMatchIds?.length || 0;
   $("proof").hidden = !n;
@@ -530,28 +509,32 @@ async function query(payload,auto=false,label="") {
   if(!current || (busy && !auto)) return;
   if(!auto) stop();
   cancel();
-  const r = current.replay, turnId = String(serial);
-  let {intent, batter, bowler} = payload;
-  if(intent === "cue") intent = r.is_innings_complete ? "closing_line" : r.cursor ? "recent" : "situation";
-  if(!intent) return show({line:"Try chase history, last six, balls left, venue, or two names like Rinku vs Dayal."}, "Try another question");
-  const title = auto ? "Suggested line" : label || prompts[intent];
-  if(intent === "head_to_head"){
-    batter = batter || r.striker;
-    bowler = bowler || r.bowler;
-    if(!batter || !bowler) return show({line:"Enter both names, for example Rinku vs Dayal."}, title);
+  const r = current.replay;
+  const turnId = auto ? "__auto_"+serial : String(serial);
+  const body = {turnId, snapshotId:r.snapshot_id, mode};
+  if(typeof payload === "string"){
+    body.query = payload;
+  } else {
+    Object.assign(body, payload);
+    if(body.intent === "head_to_head" && !body.batter && !body.bowler && !body.query){
+      body.batter = r.striker;
+      body.bowler = r.bowler;
+      if(!body.batter || !body.bowler) return show({line:"Enter both names, for example Kohli vs Bumrah."}, label || prompts.head_to_head);
+    }
   }
+  const title = auto ? "Suggested line" : label || prompts[body.intent] || "Third Mic";
   request = new AbortController();
   $("ask").setAttribute("aria-busy","true");
   try {
-    const data = await api("/stats/query",{turnId, snapshotId:r.snapshot_id, intent, batter, bowler}, request.signal);
-    if(turnId !== String(serial) || data.turnId !== turnId || data.snapshotId !== current.replay.snapshot_id) return;
+    const data = await api("/stats/query", body, request.signal);
+    if(turnId !== (auto ? "__auto_"+serial : String(serial)) || data.turnId !== turnId || data.snapshotId !== current.replay.snapshot_id) return;
     if(data.status === "stale") return move("state");
-    if(!auto && data.status === "ok" && !["prior_finish","chase_winners"].includes(intent)) lastAsk = payload;
-    show(data, title);
+    if(!auto && data.status === "ok" && !["prior_finish","chase_winners"].includes(data.intent)) lastAsk = {intent:data.intent, ...(data.details?.query || {})};
+    show(data, auto ? "Suggested line" : label || prompts[data.intent] || "Third Mic");
   } catch(e) {
-    if(e.name !== "AbortError" && turnId === String(serial)) showError(e.message);
+    if(e.name !== "AbortError" && turnId === (auto ? "__auto_"+serial : String(serial))) showError(e.message);
   } finally {
-    if(turnId === String(serial)) $("ask").removeAttribute("aria-busy");
+    if(turnId === (auto ? "__auto_"+serial : String(serial))) $("ask").removeAttribute("aria-busy");
   }
 }
 
@@ -565,24 +548,19 @@ function startTurn() {
 async function voiceLookup(tool,snapshot,signal,transcript) {
   const r=current.replay;
   if(snapshot.id!==r.snapshot_id) return;
-  const role=["batter","bowler"].includes(tool.intent) ? tool.intent : undefined;
-  const explicit = (role || ["clarify","cue","situation"].includes(tool.intent)) &&
-    namedFigures(transcript || "",role);
-  const payload=explicit || (tool.intent==="repeat"?lastAsk||{intent:"chase_history"}:tool);
-  let {intent,batter,bowler}=payload;
-  if(intent==="cue") intent=r.is_innings_complete?"closing_line":r.cursor?"recent":"situation";
-  if(intent==="head_to_head"){
-    batter=batter||r.striker;
-    bowler=bowler||r.bowler;
-    if(!batter||!bowler) intent="clarify";
+  // Pass tool arguments AND raw transcript to the exact same server engine used for text.
+  const body = {turnId:snapshot.turnId, snapshotId:snapshot.id, mode};
+  for(const [k,v] of Object.entries(tool || {})){
+    if(v !== undefined) body[k] = v;
   }
-  const data=await api("/speech/lookup",{turnId:snapshot.turnId,snapshotId:snapshot.id,intent,batter,bowler},signal);
+  if(transcript) body.transcript = transcript;
+  const data=await api("/speech/lookup",body,signal);
   if(signal.aborted||snapshot.id!==current.replay.snapshot_id||data.snapshotId!==snapshot.id||
       data.turnId!==snapshot.turnId||String(serial)!==snapshot.turnId) return;
   if(data.status==="stale"){move("state");return}
-  if(data.status==="ok"&&!["prior_finish","chase_winners"].includes(intent)) lastAsk=payload;
+  if(data.status==="ok"&&!["prior_finish","chase_winners"].includes(data.intent)) lastAsk={intent:data.intent, ...(data.details?.query || {})};
   const {ticket,...visible}=data;
-  show(visible,"Voice · "+(prompts[intent]||"Replay"));
+  show(visible,"Voice · "+(prompts[data.intent]||"Replay"));
   return data;
 }
 function trialHistory(trials) {
@@ -625,12 +603,19 @@ function scorecard() {
   const {card:c, match:m} = current;
   const table = (head,rows) => '<table><thead><tr>'+head.map(t=>'<th>'+t+'</th>').join("")+'</tr></thead><tbody>'
     + rows.map(row => '<tr>'+row.map(t=>'<td>'+esc(t)+'</td>').join("")+'</tr>').join("")+'</tbody></table>';
+  const inn1 = c.firstInnings;
+  const inn1Html = inn1
+    ? '<h3>1st innings · '+esc(inn1.code)+' '+inn1.runs+'/'+inn1.wickets+' ('+esc(inn1.overs)+')</h3>'
+      + table(["Batter","R","B","4s","6s","SR"], inn1.batters.map(b => [b.name+(b.dismissal?" · "+b.dismissal:"*"), b.runs, b.balls, b.fours, b.sixes, b.strikeRate ?? "—"]))
+      + table(["Bowler","O","R","W","Econ"], inn1.bowlers.map(b => [b.name, b.overs, b.runs, b.wickets, b.economy ?? "—"]))
+    : "";
   modal("Replay scorecard",
     '<p>'+esc(m.bowl)+' '+m.firstInningsTotal+' · '+esc(m.bat)+' '+current.replay.runs+'/'+current.replay.wickets+' at '+current.replay.overs_notation+'</p>'
     +(c.play.length
-      ? '<h3>Batting</h3>'+table(["Batter","R","B","4s","6s"], c.batters.map(b => [b.name+(b.dismissal?" · "+b.dismissal:"*"), b.runs, b.balls, b.fours, b.sixes]))
-        +'<h3>Bowling</h3>'+table(["Bowler","O","R","W"], c.bowlers.map(b => [b.name, b.overs, b.runs, b.wickets]))
-      : "<p>No deliveries yet.</p>")
+      ? '<h3>Chase · '+esc(m.bat)+'</h3>'+table(["Batter","R","B","4s","6s","SR"], c.batters.map(b => [b.name+(b.dismissal?" · "+b.dismissal:"*"), b.runs, b.balls, b.fours, b.sixes, b.strikeRate ?? "—"]))
+        +table(["Bowler","O","R","W","Econ"], c.bowlers.map(b => [b.name, b.overs, b.runs, b.wickets, b.economy ?? "—"]))
+      : "<p>No chase deliveries yet.</p>")
+    +inn1Html
   );
 }
 function pinKey(){return current.replay.match_id+"/"+current.replay.cursor+"/"+answer.line}
@@ -644,9 +629,20 @@ function pin() {
   toast(existing ? "Line removed" : "Saved in this tab");
 }
 function examples() {
-  modal("Supported questions",'<p>Text shortcuts · choose one to run it now.</p>'
-    + [...Object.values(prompts), "Virat Kohli", "Rinku vs Dayal", "Last 6 balls", "Balls left", "And now?"].map(x => '<button type="button" class="row">'+esc(x)+'</button>').join(""));
-  $("content").querySelectorAll("button").forEach(b => b.onclick = () => {$("modal").close(); query(parse(b.textContent), false, b.textContent)});
+  modal("Supported questions",'<p>Ask naturally by voice or text · choose one to run it now.</p>'
+    + [
+      "Has anyone won from here?",
+      "Shubman Gill's score?",
+      "Jagadeesan's score?",
+      "Rana vs Shami",
+      "Rinku Singh's total IPL runs at Eden Gardens?",
+      "How many times has Bumrah dismissed Virat Kohli?",
+      "Rashid Khan's bowling figures?",
+      "Last 6 balls",
+      "Balls left",
+      "And now?"
+    ].map(x => '<button type="button" class="row">'+esc(x)+'</button>').join(""));
+  $("content").querySelectorAll("button").forEach(b => b.onclick = () => {$("modal").close(); query(b.textContent, false, b.textContent)});
 }
 
 // ── WIRE EVENTS ──────────────────────────────────────────────────────────────
@@ -718,10 +714,12 @@ $("ask").onsubmit = e => {
   e.preventDefault();
   const q = $("question").value.trim();
   if(!q) return examples();
-  query(parse(q), false, q);
+  query(q, false, q);
   $("question").value = "";
   $("question").blur();
 };
+$("mode-replay").onclick = () => setMode("replay");
+$("mode-archive").onclick = () => setMode("archive");
 $("chips").onclick = e => {
   const item = e.target.closest("[data-intent]");
   if(item) query({intent:item.dataset.intent});

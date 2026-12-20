@@ -1,8 +1,8 @@
 // One private, short-lived socket per question. Only play verified desk audio.
 const $ = id => document.getElementById(id);
 const silence = btoa("\0".repeat(3200));
-const intents = new Set(["head_to_head","recent","venue","batter","bowler","chase_history",
-  "situation","prior_finish","closing_line","repeat","cue","refuse_future","clarify"]);
+const intents = new Set(["auto","player_statistics","match_player","head_to_head","recent","venue","batter","bowler",
+  "chase_history","situation","prior_finish","closing_line","repeat","cue","refuse_future","clarify"]);
 
 // Strip old private links without saving or forwarding their fragment.
 if(location.hash.startsWith("#judge=")) history.replaceState(null,"",location.pathname);
@@ -177,9 +177,25 @@ export function bindVoice({begin,lookup,isWinnerQuestion,showTrials,icon}) {
     if(call?.tool_name!=="third_mic" || !intents.has(call.parameters?.intent)){
       throw new Error("Unsupported voice request. Try another question.");
     }
-    const {intent,batter,bowler}=call.parameters;
-    const name=value=>typeof value==="string"?value.trim().slice(0,100)||undefined:undefined;
-    t.tool={intent,batter:name(batter),bowler:name(bowler)};
+    const params=call.parameters || {};
+    const str=value=>typeof value==="string"?value.trim().slice(0,120)||undefined:undefined;
+    const num=value=>typeof value==="number"&&Number.isFinite(value)?Math.trunc(value):undefined;
+    t.tool={
+      intent:params.intent,
+      player:str(params.player),
+      batter:str(params.batter),
+      bowler:str(params.bowler),
+      discipline:params.discipline==="batting"||params.discipline==="bowling"?params.discipline:undefined,
+      metric:str(params.metric),
+      aggregation:str(params.aggregation),
+      venue:str(params.venue),
+      city:str(params.city),
+      season:num(params.season),
+      opposition:str(params.opposition),
+      innings:params.innings===1||params.innings===2?params.innings:undefined,
+      phase:["powerplay","middle","death"].includes(params.phase)?params.phase:undefined,
+      scope:["replay","archive","current_match"].includes(params.scope)?params.scope:undefined,
+    };
     // Provider audio and prose are deliberately ignored. The desk is the only speaker.
     answer(t).catch(e=>fail(t,e));
   }

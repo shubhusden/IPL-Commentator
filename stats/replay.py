@@ -49,6 +49,7 @@ class ReplaySession:
         self._allowed_reference_match_ids: set[int] = set()
         self._last_chase_winning_ids: list[int] = []
         self._last_chase_balls_remaining: dict[int, int] = {}
+        self._query_context: dict[str, object] | None = None
 
         if match_id is not None:
             self.load_match(match_id)
@@ -70,6 +71,16 @@ class ReplaySession:
     @property
     def last_chase_winning_ids(self) -> list[int]:
         return list(self._last_chase_winning_ids)
+
+    @property
+    def query_context(self) -> dict[str, object] | None:
+        return dict(self._query_context) if self._query_context is not None else None
+
+    def set_query_context(self, context: dict[str, object] | None) -> None:
+        self._query_context = dict(context) if context is not None else None
+
+    def clear_context(self) -> None:
+        self._query_context = None
 
     def clear_references(self) -> None:
         self._allowed_reference_match_ids.clear()
@@ -114,22 +125,29 @@ class ReplaySession:
         self._match_info = info
         self._deliveries = deliveries
         self._cursor = max(0, min(cursor, len(deliveries)))
-        # Switching matches clears all prior historical references (docs/CONTRACT.md).
+        # Switching matches clears all prior historical references & conversational context.
         self.clear_references()
+        self.clear_context()
         self._rotate_snapshot()
         return self.state()
 
     def step(self, delta: int = 1) -> ReplayState:
         if self._match_info is None:
             raise RuntimeError("No replay match is loaded.")
-        self._cursor = max(0, min(self._cursor + delta, len(self._deliveries)))
+        new_cursor = max(0, min(self._cursor + delta, len(self._deliveries)))
+        if new_cursor < self._cursor:
+            self.clear_context()
+        self._cursor = new_cursor
         self._rotate_snapshot()
         return self.state()
 
     def seek_to_cursor(self, cursor: int) -> ReplayState:
         if self._match_info is None:
             raise RuntimeError("No replay match is loaded.")
-        self._cursor = max(0, min(cursor, len(self._deliveries)))
+        new_cursor = max(0, min(cursor, len(self._deliveries)))
+        if new_cursor < self._cursor:
+            self.clear_context()
+        self._cursor = new_cursor
         self._rotate_snapshot()
         return self.state()
 
@@ -161,6 +179,12 @@ class ReplaySession:
         if self._match_info is None:
             return []
         return self.archive.rosters.get(self._match_info.match_id, [])
+
+    def first_innings_deliveries(self) -> list[DeliveryRow]:
+        """Return completed first-innings deliveries for the active match (zero chase leakage)."""
+        if self._match_info is None:
+            return []
+        return self.archive.get_innings_deliveries(self._match_info.match_id, innings=1)
 
     def visible_deliveries(self) -> list[DeliveryRow]:
         """Return strictly visible second-innings deliveries up to cursor (no future rows)."""

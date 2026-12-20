@@ -17,9 +17,9 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -32,9 +32,11 @@ from speech.service import Playback, Speech, require_desk
 
 from .loader import IPLArchive, load_archive
 
-from .console import extra_query, match_catalog, scorecard, team_head_to_head
+from .console import match_catalog, scorecard, team_head_to_head
+from .engine import Discipline, Phase, Scope, StructuredQuery, execute_structured_query
 from .models import ReplayState, StatsRequest, StatsResponse
-from .names import SPOKEN_ALIASES, spoken_player_name
+from .names import SPOKEN_ALIASES, display_player_name, resolve_team, resolve_venue, spoken_player_name
+from .parser import parse_question
 from .queries import execute_query
 from .replay import ReplaySession
 
@@ -86,10 +88,31 @@ class StatsQueryPayload(StrictModel):
 
     turnId: str = Field(..., min_length=1, max_length=128)
     snapshotId: str = Field(..., min_length=1, max_length=128)
-    intent: str = Field(..., min_length=1, max_length=64)
+    intent: str | None = Field(default=None, min_length=1, max_length=64)
+    query: str | None = Field(default=None, max_length=300)
+    transcript: str | None = Field(default=None, max_length=300)
+    mode: Literal["replay", "archive"] = "replay"
+    scope: Scope | None = None
+    player: str | None = Field(default=None, max_length=100)
     batter: str | None = Field(default=None, max_length=100)
     bowler: str | None = Field(default=None, max_length=100)
+    discipline: Discipline | None = None
+    metric: str | None = Field(default=None, max_length=40)
+    aggregation: str | None = Field(default=None, max_length=32)
+    venue: str | None = Field(default=None, max_length=120)
+    city: str | None = Field(default=None, max_length=64)
+    season: int | None = Field(default=None, ge=2008, le=2026)
+    opposition: str | None = Field(default=None, max_length=80)
+    innings: int | None = Field(default=None, ge=1, le=2)
+    phase: Phase | None = None
+    competition: str | None = Field(default=None, max_length=16)
     referenceMatchId: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def check_has_request(self) -> StatsQueryPayload:
+        if not (self.intent or self.query or self.transcript):
+            raise ValueError("Provide at least one of 'intent', 'query', or 'transcript'.")
+        return self
 
 
 @dataclass
@@ -188,6 +211,7 @@ class _ServiceState:
         return {
             "replay": visible,
             "playerAliases": aliases,
+            "roster": [{"id": p, "name": display_player_name(p)} for p in session.active_roster()],
             "card": scorecard(session),
             "match": self.catalog[st.match_id],
             "suggestion": _build_suggestion(st, session),
@@ -199,6 +223,142 @@ class _ServiceState:
             "attribution": ATTRIBUTION_TEXT,
             "license": LICENSE_TEXT,
         }
+
+
+def _merge_explicit_tool_params(base: StructuredQuery, payload: StatsQueryPayload) -> StructuredQuery:
+    """Layer explicit structured parameters from a voice tool or API caller onto a parsed query."""
+    data = asdict(base)
+    if payload.player:
+        data["player"] = payload.player
+        data["explicit_player_request"] = True
+    if payload.batter:
+        data["batter"] = payload.batter
+    if payload.bowler:
+        data["bowler"] = payload.bowler
+    if payload.discipline:
+        data["discipline"] = payload.discipline
+    if payload.metric:
+        data["metric"] = payload.metric
+    if payload.aggregation:
+        data["aggregation"] = payload.aggregation
+    if payload.venue:
+        hit = resolve_venue(payload.venue)
+        data["venue"] = hit[1] if hit and hit[0] == "venue" else payload.venue
+        if hit and hit[0] == "city":
+            data["city"] = hit[1]
+            data["venue"] = None
+    elif payload.city:
+        hit = resolve_venue(payload.city)
+        data["city"] = hit[1] if hit else payload.city
+    if payload.season is not None:
+        data["season"] = payload.season
+    if payload.opposition:
+        data["opposition"] = resolve_team(payload.opposition) or payload.opposition
+    if payload.innings is not None:
+        data["innings"] = payload.innings
+    if payload.phase is not None:
+        data["phase"] = payload.phase
+    if payload.scope is not None:
+        data["scope"] = payload.scope
+    if payload.referenceMatchId is not None:
+        data["reference_match_id"] = payload.referenceMatchId
+    return StructuredQuery(**data)
+
+
+def _resolve_request(session: ReplaySession, payload: StatsQueryPayload) -> tuple[StructuredQuery, bool]:
+    state = session.state()
+    raw_text = (payload.query or payload.transcript or "").strip()
+    roster = session.active_roster()
+    historical = sorted(
+        p for p, dt in session.archive.player_first_date.items() if dt < state.date
+    )
+
+    if raw_text:
+        parsed, auto_orient = parse_question(
+            raw_text,
+            mode=payload.mode,
+            active_roster=roster,
+            historical_players=historical,
+            all_players=session.archive.all_players,
+            striker=state.striker,
+            bowler=state.bowler,
+            context=session.query_context,
+        )
+        has_struct = any(
+            v is not None
+            for v in (
+                payload.player, payload.batter, payload.bowler, payload.discipline,
+                payload.metric, payload.venue, payload.city, payload.season,
+                payload.opposition, payload.innings, payload.phase, payload.scope,
+                payload.referenceMatchId,
+            )
+        )
+        if has_struct:
+            merged = _merge_explicit_tool_params(parsed, payload)
+            if parsed.intent in {"clarify", "cue"} and payload.intent and payload.intent not in {"auto", "clarify", "repeat", "cue"}:
+                merged = StructuredQuery(**{**asdict(merged), "intent": payload.intent})
+            elif parsed.intent == "situation" and payload.intent == "head_to_head" and payload.batter and payload.bowler:
+                merged = StructuredQuery(**{**asdict(merged), "intent": "head_to_head"})
+            if merged.intent == "cue":
+                resolved = "closing_line" if state.is_innings_complete else ("recent" if state.cursor else "situation")
+                merged = StructuredQuery(**{**asdict(merged), "intent": resolved})
+            return merged, auto_orient
+        if parsed.intent == "cue":
+            resolved = "closing_line" if state.is_innings_complete else ("recent" if state.cursor else "situation")
+            return StructuredQuery(**{**asdict(parsed), "intent": resolved}), False
+        return parsed, auto_orient
+
+    raw_intent = payload.intent or "clarify"
+    if raw_intent == "repeat":
+        ctx = session.query_context
+        if ctx:
+            allowed = {
+                "intent", "player", "batter", "bowler", "discipline", "metric", "aggregation",
+                "venue", "city", "season", "opposition", "innings", "phase", "competition", "scope",
+            }
+            return StructuredQuery(**{k: v for k, v in ctx.items() if k in allowed}), False
+        return StructuredQuery(intent="chase_history", scope="replay"), False
+    if raw_intent == "cue":
+        raw_intent = "closing_line" if state.is_innings_complete else ("recent" if state.cursor else "situation")
+
+    venue_val = payload.venue
+    city_val = payload.city
+    if venue_val:
+        hit = resolve_venue(venue_val)
+        if hit and hit[0] == "venue":
+            venue_val = hit[1]
+        elif hit and hit[0] == "city":
+            city_val = hit[1]
+            venue_val = None
+    elif city_val:
+        hit = resolve_venue(city_val)
+        if hit:
+            city_val = hit[1]
+    opp_val = resolve_team(payload.opposition) or payload.opposition if payload.opposition else None
+    eff_scope: Scope = payload.scope or (
+        "archive" if payload.mode == "archive" and raw_intent in {"player_statistics", "head_to_head", "venue"}
+        else ("current_match" if raw_intent in {"situation", "recent"} else payload.mode)
+    )
+    q = StructuredQuery(
+        intent=raw_intent,
+        player=payload.player,
+        batter=payload.batter,
+        bowler=payload.bowler,
+        discipline=payload.discipline,
+        metric=payload.metric,
+        aggregation=payload.aggregation,
+        venue=venue_val,
+        city=city_val,
+        season=payload.season,
+        opposition=opp_val,
+        innings=payload.innings,
+        phase=payload.phase,
+        competition=payload.competition or "IPL",
+        scope=eff_scope,
+        reference_match_id=payload.referenceMatchId,
+        explicit_player_request=bool(payload.player),
+    )
+    return q, False
 
 
 def _build_suggestion(state: ReplayState, session: ReplaySession) -> str:
@@ -244,10 +404,12 @@ def _isolate_replays(app: FastAPI, root: _ServiceState, speech: Speech, secret: 
         desk._cached_chase = None
         session = desk.session = ReplaySession(archive)
         if saved:
-            mid, cursor, snapshot, references, winners, pending = saved
+            mid, cursor, snapshot, references, winners, pending = saved[:6]
+            saved_ctx = saved[6] if len(saved) > 6 else None
             state = session.load_match(mid, cursor)
             session._snapshot_id = snapshot
             session.record_evidence(references, chase_winning_ids=winners, balls_remaining=state.balls_remaining)
+            session.set_query_context(saved_ctx)
         else:
             session.load_match(initial.match_id, initial.state().cursor)
             pending = None
@@ -265,6 +427,7 @@ def _isolate_replays(app: FastAPI, root: _ServiceState, speech: Speech, secret: 
                 state.match_id, state.cursor, state.snapshot_id,
                 sorted(session.allowed_reference_match_ids), session.last_chase_winning_ids,
                 None if path.startswith("/replay/") else voice.pending,
+                session.query_context,
             ])
             response.headers["Cache-Control"] = "no-store"
         return response
@@ -467,12 +630,25 @@ def create_app(
         with service.lock:
             _archive, session = service.ensure_loaded()
             cached = False
+            no_text = not (payload.query or payload.transcript)
+            no_extra_filters = not any(
+                x is not None for x in (payload.venue, payload.city, payload.season, payload.opposition, payload.innings, payload.phase)
+            )
 
-            if (
-                payload.intent == "chase_history"
+            if not session.verify_snapshot(payload.snapshotId):
+                response = StatsResponse(
+                    turn_id=payload.turnId,
+                    snapshot_id=payload.snapshotId,
+                    intent=payload.intent or "auto",
+                    status="stale",
+                    line="Replay position moved before that answer arrived.",
+                )
+            elif (
+                no_text
+                and no_extra_filters
+                and payload.intent == "chase_history"
                 and service._cached_chase is not None
                 and payload.snapshotId == service._cached_chase.snapshot_id
-                and session.verify_snapshot(payload.snapshotId)
             ):
                 hit = service._cached_chase
                 base = hit.response
@@ -482,6 +658,7 @@ def create_app(
                         chase_winning_ids=hit.winning_ids,
                         balls_remaining=hit.balls_remaining,
                     )
+                    session.set_query_context({"intent": "chase_history", "scope": "replay"})
                 response = StatsResponse(
                     turn_id=payload.turnId,
                     snapshot_id=base.snapshot_id,
@@ -497,22 +674,24 @@ def create_app(
                     details=base.details,
                 )
                 cached = True
-            elif payload.intent in {"venue", "bowler", "batter", "recent", "situation"} and session.verify_snapshot(payload.snapshotId):
-                query = StatsRequest(payload.turnId, payload.snapshotId, payload.intent,
-                                     batter=payload.batter, bowler=payload.bowler)
-                response = extra_query(session, query, service.catalog)
             else:
-                response = execute_query(
+                q, auto_orient = _resolve_request(session, payload)
+                response = execute_structured_query(
                     session,
-                    StatsRequest(
-                        turn_id=payload.turnId,
-                        snapshot_id=payload.snapshotId,
-                        intent=payload.intent,
-                        batter=payload.batter,
-                        bowler=payload.bowler,
-                        reference_match_id=payload.referenceMatchId,
-                    ),
+                    payload.turnId,
+                    payload.snapshotId,
+                    q,
+                    service.catalog,
+                    auto_orient_h2h=auto_orient,
                 )
+                # Update conversational memory only for successful non-reference follow-ups.
+                if (
+                    response.status == "ok"
+                    and response.intent not in {"prior_finish", "chase_winners", "closing_line"}
+                    and response.details.get("query")
+                    and not payload.turnId.startswith("__auto")
+                ):
+                    session.set_query_context(response.details["query"])
 
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
         out = response.to_contract_dict()
@@ -535,11 +714,6 @@ def create_app(
     @voice.post("/lookup")
     def voice_lookup(request: Request, payload: StatsQueryPayload):
         result = query_stats(request, payload)
-        if result["status"] != "stale" and payload.intent in {"refuse_future", "clarify"}:
-            result.update(status="clarify", line=(
-                "I can only use played deliveries and earlier matches."
-                if payload.intent == "refuse_future" else "Try a chase comparison or name a batter and bowler."
-            ))
         return getattr(request.state, "voice", speech).offer(result)
 
     app.include_router(voice)

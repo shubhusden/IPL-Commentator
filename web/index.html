@@ -135,6 +135,10 @@
             <div class="panel-title">
               <h2><img src="/mark.svg" width="24" alt=""> Third Mic</h2>
               <div class="tools">
+                <div class="scope-toggle" role="group" aria-label="Historical data scope">
+                  <button type="button" id="mode-replay" class="scope-btn active" aria-pressed="true" title="Only matches before the replay date">Replay</button>
+                  <button type="button" id="mode-archive" class="scope-btn" aria-pressed="false" title="Full IPL archive through May 2026">Archive</button>
+                </div>
                 <button type="button" id="copy" class="icon" title="Copy line" aria-label="Copy line" data-icon="copy"></button>
                 <button type="button" id="pin" class="icon" title="Save line" aria-label="Save line" data-icon="pin"></button>
                 <button type="button" id="saved" class="small outline">Saved <span id="pin-count">0</span></button>
@@ -142,6 +146,7 @@
             </div>
             <div id="result" aria-live="polite">
               <div id="query-label"></div>
+              <div id="understood" hidden></div>
               <div id="answer"></div>
               <div id="sources">
                 <button type="button" id="proof" data-icon="layers"></button>

@@ -4,7 +4,7 @@ import polars as pl
 
 from .loader import format_overs
 from .models import StatsResponse
-from .names import resolve_player
+from .names import CANONICAL_TEAM, PLAYER_DISPLAY_NAMES, display_player_name, resolve_player
 
 TEAM_CODES = {
     "Royal Challengers Bangalore": "RCB", "Royal Challengers Bengaluru": "RCB",
@@ -12,24 +12,7 @@ TEAM_CODES = {
     "Rising Pune Supergiants": "RPS", "Rising Pune Supergiant": "RPS",
     "Sunrisers Hyderabad": "SRH", "Pune Warriors": "PWI",
 }
-CANONICAL_TEAM = {
-    "Royal Challengers Bangalore": "Royal Challengers Bengaluru",
-    "Royal Challengers Bengaluru": "Royal Challengers Bengaluru",
-    "Delhi Daredevils": "Delhi Capitals",
-    "Delhi Capitals": "Delhi Capitals",
-    "Kings XI Punjab": "Punjab Kings",
-    "Punjab Kings": "Punjab Kings",
-    "Rising Pune Supergiants": "Rising Pune Supergiant",
-    "Rising Pune Supergiant": "Rising Pune Supergiant",
-}
-# Editorial display aliases only. Queries use the original scorebook identities.
-DISPLAY = {
-    "RK Singh": "Rinku Singh", "UT Yadav": "Umesh Yadav", "M Jansen": "Marco Jansen",
-    "R Tewatia": "Rahul Tewatia", "AR Patel": "Axar Patel", "V Kohli": "Virat Kohli",
-    "RG Sharma": "Rohit Sharma", "JJ Bumrah": "Jasprit Bumrah", "RA Jadeja": "Ravindra Jadeja",
-    "HH Pandya": "Hardik Pandya", "DA Warner": "David Warner", "N Pooran": "Nicholas Pooran",
-    "AD Russell": "Andre Russell", "VR Iyer": "Venkatesh Iyer", "J Little": "Josh Little",
-}
+DISPLAY = PLAYER_DISPLAY_NAMES
 
 
 def code(team):
@@ -55,33 +38,101 @@ def match_catalog(archive):
     return result
 
 
-def scorecard(session):
+def _build_innings_card(deliveries, *, innings: int):
     batters, bowlers, log = {}, {}, []
-    score = wickets = 0
-    for b in session.visible_deliveries():
+    score = wickets = legal = 0
+    for b in deliveries:
         for player in (b.batter, b.non_striker):
-            batters.setdefault(player, dict(id=player, name=DISPLAY.get(player, player),
-                                             runs=0, balls=0, fours=0, sixes=0, dismissal=""))
+            batters.setdefault(
+                player,
+                dict(
+                    id=player,
+                    name=display_player_name(player),
+                    innings=innings,
+                    runs=0,
+                    balls=0,
+                    fours=0,
+                    sixes=0,
+                    dots=0,
+                    strikeRate=None,
+                    dismissal="",
+                ),
+            )
         bat = batters[b.batter]
         bat["runs"] += b.runs_off_bat
         bat["balls"] += int(not b.wides)
         bat["fours"] += int(b.runs_off_bat == 4)
         bat["sixes"] += int(b.runs_off_bat == 6)
-        if b.player_dismissed in batters:
-            batters[b.player_dismissed]["dismissal"] = b.wicket_type
-        spell = bowlers.setdefault(b.bowler, dict(id=b.bowler, name=DISPLAY.get(b.bowler, b.bowler),
-                                                  runs=0, balls=0, wickets=0))
+        bat["dots"] += int(b.is_legal and b.total_runs == 0)
+        if b.player_dismissed in batters and b.is_wicket_lost:
+            batters[b.player_dismissed]["dismissal"] = b.wicket_type or "out"
+        spell = bowlers.setdefault(
+            b.bowler,
+            dict(
+                id=b.bowler,
+                name=display_player_name(b.bowler),
+                innings=innings,
+                runs=0,
+                balls=0,
+                wickets=0,
+                dots=0,
+                fours=0,
+                sixes=0,
+                wides=0,
+                noballs=0,
+                economy=None,
+                overs="0.0",
+            ),
+        )
         spell["balls"] += int(b.is_legal)
         spell["runs"] += b.runs_off_bat + b.wides + b.noballs
         spell["wickets"] += int(b.is_bowler_wicket)
+        spell["dots"] += int(b.is_legal and b.total_runs == 0)
+        spell["fours"] += int(b.runs_off_bat == 4)
+        spell["sixes"] += int(b.runs_off_bat == 6)
+        spell["wides"] += int(b.wides > 0)
+        spell["noballs"] += int(b.noballs > 0)
         spell["overs"] = format_overs(spell["balls"])
+        legal += int(b.is_legal)
         score += b.total_runs
         wickets += int(b.is_wicket_lost)
         log.append(dict(over=b.over_number, stamp=b.overs_notation, mark=b.label,
                         legal=b.is_legal, runs=b.total_runs, wicket=b.is_wicket_lost,
                         kind=b.wicket_type, batter=bat["name"], bowler=spell["name"],
                         score=score, wickets=wickets))
-    return dict(batters=list(batters.values()), bowlers=list(bowlers.values()), play=log)
+    for bat in batters.values():
+        bat["strikeRate"] = round(bat["runs"] * 100.0 / bat["balls"], 1) if bat["balls"] > 0 else None
+    for spell in bowlers.values():
+        spell["economy"] = round(spell["runs"] * 6.0 / spell["balls"], 2) if spell["balls"] > 0 else None
+    return dict(
+        runs=score,
+        wickets=wickets,
+        overs=format_overs(legal),
+        batters=list(batters.values()),
+        bowlers=list(bowlers.values()),
+        play=log,
+    )
+
+
+def scorecard(session):
+    """Build visible-only chase scorecard plus completed first-innings figures."""
+    state = session.state()
+    inn2 = _build_innings_card(session.visible_deliveries(), innings=2)
+    inn1 = _build_innings_card(session.first_innings_deliveries(), innings=1)
+    return dict(
+        batters=inn2["batters"],
+        bowlers=inn2["bowlers"],
+        play=inn2["play"],
+        firstInnings=dict(
+            team=state.bowling_team,
+            code=code(state.bowling_team),
+            runs=inn1["runs"],
+            wickets=inn1["wickets"],
+            overs=inn1["overs"],
+            batters=inn1["batters"],
+            bowlers=inn1["bowlers"],
+        ),
+    )
 
 
 def _earlier_player_figures(session, response, player, role):

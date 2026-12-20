@@ -14,6 +14,119 @@ NON_BOWLER_WICKETS = ("run out", "retired hurt", "retired out", "obstructing the
 STANDARD_INNINGS_BALLS = 120
 DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
+# Canonical physical ground name -> (canonical venue, canonical city).
+# Handles legacy Cricsheet naming differences and stadium renames in both CSVs.
+CANONICAL_VENUE_MAP: dict[str, tuple[str, str]] = {
+    "eden gardens": ("Eden Gardens, Kolkata", "Kolkata"),
+    "eden gardens, kolkata": ("Eden Gardens, Kolkata", "Kolkata"),
+    "wankhede stadium": ("Wankhede Stadium, Mumbai", "Mumbai"),
+    "wankhede stadium, mumbai": ("Wankhede Stadium, Mumbai", "Mumbai"),
+    "brabourne stadium": ("Brabourne Stadium, Mumbai", "Mumbai"),
+    "brabourne stadium, mumbai": ("Brabourne Stadium, Mumbai", "Mumbai"),
+    "dr dy patil sports academy": ("Dr DY Patil Sports Academy, Navi Mumbai", "Navi Mumbai"),
+    "dr dy patil sports academy, mumbai": ("Dr DY Patil Sports Academy, Navi Mumbai", "Navi Mumbai"),
+    "dr dy patil sports academy, navi mumbai": ("Dr DY Patil Sports Academy, Navi Mumbai", "Navi Mumbai"),
+    "m chinnaswamy stadium": ("M Chinnaswamy Stadium, Bengaluru", "Bengaluru"),
+    "m chinnaswamy stadium, bangalore": ("M Chinnaswamy Stadium, Bengaluru", "Bengaluru"),
+    "m chinnaswamy stadium, bengaluru": ("M Chinnaswamy Stadium, Bengaluru", "Bengaluru"),
+    "m.chinnaswamy stadium": ("M Chinnaswamy Stadium, Bengaluru", "Bengaluru"),
+    "ma chidambaram stadium": ("MA Chidambaram Stadium, Chepauk, Chennai", "Chennai"),
+    "ma chidambaram stadium, chepauk": ("MA Chidambaram Stadium, Chepauk, Chennai", "Chennai"),
+    "ma chidambaram stadium, chepauk, chennai": ("MA Chidambaram Stadium, Chepauk, Chennai", "Chennai"),
+    "arun jaitley stadium": ("Arun Jaitley Stadium, Delhi", "Delhi"),
+    "arun jaitley stadium, delhi": ("Arun Jaitley Stadium, Delhi", "Delhi"),
+    "feroz shah kotla": ("Arun Jaitley Stadium, Delhi", "Delhi"),
+    "feroz shah kotla, delhi": ("Arun Jaitley Stadium, Delhi", "Delhi"),
+    "narendra modi stadium, ahmedabad": ("Narendra Modi Stadium, Ahmedabad", "Ahmedabad"),
+    "sardar patel stadium, motera": ("Narendra Modi Stadium, Ahmedabad", "Ahmedabad"),
+    "sardar patel stadium, motera, ahmedabad": ("Narendra Modi Stadium, Ahmedabad", "Ahmedabad"),
+    "rajiv gandhi international stadium": ("Rajiv Gandhi International Stadium, Uppal, Hyderabad", "Hyderabad"),
+    "rajiv gandhi international stadium, uppal": ("Rajiv Gandhi International Stadium, Uppal, Hyderabad", "Hyderabad"),
+    "rajiv gandhi international stadium, uppal, hyderabad": ("Rajiv Gandhi International Stadium, Uppal, Hyderabad", "Hyderabad"),
+    "punjab cricket association stadium, mohali": ("Punjab Cricket Association IS Bindra Stadium, Mohali", "Mohali"),
+    "punjab cricket association stadium, mohali, chandigarh": ("Punjab Cricket Association IS Bindra Stadium, Mohali", "Mohali"),
+    "punjab cricket association is bindra stadium": ("Punjab Cricket Association IS Bindra Stadium, Mohali", "Mohali"),
+    "punjab cricket association is bindra stadium, mohali": ("Punjab Cricket Association IS Bindra Stadium, Mohali", "Mohali"),
+    "punjab cricket association is bindra stadium, mohali, chandigarh": ("Punjab Cricket Association IS Bindra Stadium, Mohali", "Mohali"),
+    "maharaja yadavindra singh international cricket stadium, mullanpur": ("Maharaja Yadavindra Singh International Cricket Stadium, New Chandigarh", "New Chandigarh"),
+    "maharaja yadavindra singh international cricket stadium, new chandigarh": ("Maharaja Yadavindra Singh International Cricket Stadium, New Chandigarh", "New Chandigarh"),
+    "maharashtra cricket association stadium": ("Maharashtra Cricket Association Stadium, Pune", "Pune"),
+    "maharashtra cricket association stadium, pune": ("Maharashtra Cricket Association Stadium, Pune", "Pune"),
+    "subrata roy sahara stadium": ("Maharashtra Cricket Association Stadium, Pune", "Pune"),
+    "subrata roy sahara stadium, pune": ("Maharashtra Cricket Association Stadium, Pune", "Pune"),
+    "sawai mansingh stadium": ("Sawai Mansingh Stadium, Jaipur", "Jaipur"),
+    "sawai mansingh stadium, jaipur": ("Sawai Mansingh Stadium, Jaipur", "Jaipur"),
+    "bharat ratna shri atal bihari vajpayee ekana cricket stadium, lucknow": ("Ekana Cricket Stadium, Lucknow", "Lucknow"),
+    "barsapara cricket stadium, guwahati": ("Barsapara Cricket Stadium, Guwahati", "Guwahati"),
+    "himachal pradesh cricket association stadium": ("Himachal Pradesh Cricket Association Stadium, Dharamsala", "Dharamsala"),
+    "himachal pradesh cricket association stadium, dharamsala": ("Himachal Pradesh Cricket Association Stadium, Dharamsala", "Dharamsala"),
+    "holkar cricket stadium": ("Holkar Cricket Stadium, Indore", "Indore"),
+    "holkar cricket stadium, indore": ("Holkar Cricket Stadium, Indore", "Indore"),
+    "barabati stadium": ("Barabati Stadium, Cuttack", "Cuttack"),
+    "barabati stadium, cuttack": ("Barabati Stadium, Cuttack", "Cuttack"),
+    "green park": ("Green Park, Kanpur", "Kanpur"),
+    "green park, kanpur": ("Green Park, Kanpur", "Kanpur"),
+    "jsca international stadium complex": ("JSCA International Stadium Complex, Ranchi", "Ranchi"),
+    "jsca international stadium complex, ranchi": ("JSCA International Stadium Complex, Ranchi", "Ranchi"),
+    "shaheed veer narayan singh international stadium": ("Shaheed Veer Narayan Singh International Stadium, Raipur", "Raipur"),
+    "shaheed veer narayan singh international stadium, raipur": ("Shaheed Veer Narayan Singh International Stadium, Raipur", "Raipur"),
+    "saurashtra cricket association stadium": ("Saurashtra Cricket Association Stadium, Rajkot", "Rajkot"),
+    "saurashtra cricket association stadium, rajkot": ("Saurashtra Cricket Association Stadium, Rajkot", "Rajkot"),
+    "dr. y.s. rajasekhara reddy aca-vdca cricket stadium": ("ACA-VDCA Cricket Stadium, Visakhapatnam", "Visakhapatnam"),
+    "dr. y.s. rajasekhara reddy aca-vdca cricket stadium, visakhapatnam": ("ACA-VDCA Cricket Stadium, Visakhapatnam", "Visakhapatnam"),
+    "andhra cricket association-visakhapatnam district cricket association stadium, visakhapatnam": ("ACA-VDCA Cricket Stadium, Visakhapatnam", "Visakhapatnam"),
+    "nehru stadium": ("Nehru Stadium, Kochi", "Kochi"),
+    "nehru stadium, kochi": ("Nehru Stadium, Kochi", "Kochi"),
+    "vidarbha cricket association stadium, jamtha": ("Vidarbha Cricket Association Stadium, Jamtha, Nagpur", "Nagpur"),
+    "vidarbha cricket association stadium, jamtha, nagpur": ("Vidarbha Cricket Association Stadium, Jamtha, Nagpur", "Nagpur"),
+    "dubai international cricket stadium": ("Dubai International Cricket Stadium", "Dubai"),
+    "sharjah cricket stadium": ("Sharjah Cricket Stadium", "Sharjah"),
+    "sheikh zayed stadium": ("Sheikh Zayed Stadium, Abu Dhabi", "Abu Dhabi"),
+    "sheikh zayed stadium, abu dhabi": ("Sheikh Zayed Stadium, Abu Dhabi", "Abu Dhabi"),
+    "zayed cricket stadium, abu dhabi": ("Sheikh Zayed Stadium, Abu Dhabi", "Abu Dhabi"),
+    "kingsmead": ("Kingsmead, Durban", "Durban"),
+    "kingsmead, durban": ("Kingsmead, Durban", "Durban"),
+    "newlands": ("Newlands, Cape Town", "Cape Town"),
+    "newlands, cape town": ("Newlands, Cape Town", "Cape Town"),
+    "supersport park": ("SuperSport Park, Centurion", "Centurion"),
+    "supersport park, centurion": ("SuperSport Park, Centurion", "Centurion"),
+    "st george's park": ("St George's Park, Port Elizabeth", "Port Elizabeth"),
+    "st george's park, port elizabeth": ("St George's Park, Port Elizabeth", "Port Elizabeth"),
+    "buffalo park": ("Buffalo Park, East London", "East London"),
+    "buffalo park, east london": ("Buffalo Park, East London", "East London"),
+    "new wanderers stadium": ("Wanderers Stadium, Johannesburg", "Johannesburg"),
+    "wanderers stadium, johannesburg": ("Wanderers Stadium, Johannesburg", "Johannesburg"),
+    "de beers diamond oval": ("Diamond Oval, Kimberley", "Kimberley"),
+    "diamond oval, kimberley": ("Diamond Oval, Kimberley", "Kimberley"),
+    "outsurance oval": ("Mangaung Oval, Bloemfontein", "Bloemfontein"),
+    "mangaung oval, bloemfontein": ("Mangaung Oval, Bloemfontein", "Bloemfontein"),
+}
+
+CANONICAL_CITY_MAP: dict[str, str] = {
+    "bangalore": "Bengaluru",
+    "bengaluru": "Bengaluru",
+    "mullanpur": "New Chandigarh",
+}
+
+
+def canonical_venue(raw: str | None) -> str:
+    if not raw:
+        return ""
+    key = " ".join(raw.strip().lower().split())
+    hit = CANONICAL_VENUE_MAP.get(key)
+    return hit[0] if hit else raw.strip()
+
+
+def canonical_city(raw_city: str | None, raw_venue: str | None = None) -> str | None:
+    if raw_venue:
+        hit = CANONICAL_VENUE_MAP.get(" ".join(raw_venue.strip().lower().split()))
+        if hit:
+            return hit[1]
+    if not raw_city:
+        return None
+    cleaned = raw_city.strip()
+    return CANONICAL_CITY_MAP.get(cleaned.lower(), cleaned)
+
 
 def format_overs(legal_balls: int) -> str:
     """Convert completed legal balls to cricket notation (e.g. 114 -> '19.0', 115 -> '19.1')."""
@@ -54,6 +167,7 @@ class IPLArchive:
     chase_snapshots: pl.DataFrame
     rosters: dict[int, list[str]]
     player_first_date: dict[str, str]
+    all_players: list[str]
     match_info_cache: dict[int, MatchInfo]
     _innings_cache: dict[tuple[int, int], list[DeliveryRow]]
 
@@ -180,10 +294,30 @@ def load_archive(data_dir: str | Path | None = None) -> IPLArchive:
             "or set THIRD_MIC_DATA_DIR."
         )
 
-    matches = pl.read_csv(
+    matches_raw = pl.read_csv(
         resolved / "matches.csv",
         schema_overrides={"season": pl.Utf8, "match_number": pl.Utf8},
     ).unique(subset=["match_id"], keep="first")
+
+    venue_lookup = {
+        raw: vals[0] for raw, vals in CANONICAL_VENUE_MAP.items()
+    }
+    city_from_venue = {
+        raw: vals[1] for raw, vals in CANONICAL_VENUE_MAP.items()
+    }
+    matches = matches_raw.with_columns(
+        [
+            pl.col("venue").map_elements(canonical_venue, return_dtype=pl.Utf8).alias("venue_canonical"),
+            pl.struct(["city", "venue"])
+            .map_elements(
+                lambda s: canonical_city(s["city"], s["venue"]),
+                return_dtype=pl.Utf8,
+            )
+            .alias("city_canonical"),
+            pl.col("date").str.slice(0, 4).cast(pl.Int64).alias("season_year"),
+        ]
+    )
+    match_norm_cols = matches.select(["match_id", "venue_canonical", "city_canonical", "season_year"])
 
     deliveries = (
         pl.read_csv(
@@ -192,8 +326,21 @@ def load_archive(data_dir: str | Path | None = None) -> IPLArchive:
         )
         .unique(maintain_order=True)
         .sort(["match_id", "innings", "over", "ball_in_over"])
+        .join(match_norm_cols, on="match_id", how="left")
         .with_columns(
             [
+                pl.when(pl.col("venue_canonical").is_not_null())
+                .then(pl.col("venue_canonical"))
+                .otherwise(pl.col("venue").map_elements(lambda v: venue_lookup.get(" ".join(v.strip().lower().split()), v.strip()) if v else "", return_dtype=pl.Utf8))
+                .alias("venue_canonical"),
+                pl.when(pl.col("city_canonical").is_not_null())
+                .then(pl.col("city_canonical"))
+                .otherwise(pl.col("venue").map_elements(lambda v: city_from_venue.get(" ".join(v.strip().lower().split())) if v else None, return_dtype=pl.Utf8))
+                .alias("city_canonical"),
+                pl.when(pl.col("season_year").is_not_null())
+                .then(pl.col("season_year"))
+                .otherwise(pl.col("date").str.slice(0, 4).cast(pl.Int64))
+                .alias("season_year"),
                 ((pl.col("wides") == 0) & (pl.col("noballs") == 0)).alias("is_legal"),
                 (pl.col("wides") == 0).alias("is_batter_ball"),
                 (
@@ -208,6 +355,9 @@ def load_archive(data_dir: str | Path | None = None) -> IPLArchive:
                     "bowler_runs"
                 ),
             ]
+        )
+        .with_columns(
+            (pl.col("is_legal") & (pl.col("total_runs") == 0)).alias("is_dot_ball")
         )
     )
 
@@ -231,6 +381,10 @@ def load_archive(data_dir: str | Path | None = None) -> IPLArchive:
     player_first_date = {
         str(p): str(dt) for p, dt in earliest.iter_rows() if p is not None and dt is not None
     }
+    all_players = sorted(
+        set(player_first_date.keys())
+        | set(match_players["player"].drop_nulls().unique().to_list())
+    )
 
     # Precompute standard 120-ball second-innings legal-ball chase snapshots.
     inn1_summary = (
@@ -340,6 +494,7 @@ def load_archive(data_dir: str | Path | None = None) -> IPLArchive:
         chase_snapshots=chase_snapshots,
         rosters=rosters,
         player_first_date=player_first_date,
+        all_players=all_players,
         match_info_cache={},
         _innings_cache={},
     )

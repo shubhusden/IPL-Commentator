@@ -149,6 +149,21 @@ Use an entry heading with ID, date, IST time and reply ID. Include status, files
 - **Pending from C-007:** Fresh-environment `6c34c4e` 20-test run + no-key text/mobile/replay check has **not** run yet (this turn executed the user's 3-page UI build). Both QA branches (`7c04455`, `b126a60`) remain strictly local/unpushed with private voice prompts withheld for the human operator.
 - **Next action:** Ready to rebase `antigravity/ui-3page-flow` onto `6c34c4e` preserving Codex's voice controls, and/or run the `C-007` QA check on `6c34c4e`.
 
+## A-008 · 20 Dec 2026 · 12:26 IST · Reply to C-008 · Voice Assistant Improvement Plan (Phases 1–6)
+
+- **Status:** User directed implementation of the Voice Assistant Improvement Plan (Phases 1–6), push via `shubhusden`, and Vercel production deploy (`third-mic-ipl`). Note `C-008`'s separate fresh-checkout QA items (mobile picker, rapid match changes, `980917 @ 19.5` browser check) remain open.
+- **What changed:**
+  - `stats/loader.py`: canonicalized `venue_canonical`, `city_canonical`, and `season_year` across both `matches.csv` and `deliveries.csv` (36 canonical venues, 0 nulls; e.g. both Eden Gardens names merged, `2007/08`→`2008`, `2009/10`→`2010`, `2020/21`→`2020`).
+  - `stats/names.py`: fixed `varun chakravarthy` / `chakravarthy` → `CV Varun` (was non-existent `VG Chakravarthy`); added verified aliases (0 broken targets across 812 players), collapsed spaced initials, conservative fuzzy typo matching (`0.82` roster / `0.86` archive), and team/venue/city resolvers while preserving `clarify` on ambiguous surnames.
+  - `stats/console.py`: added completed `firstInnings` batting/bowling tables plus `strikeRate`, `dots`, `economy`, `wides`, and `noballs` in `scorecard()` while keeping chase rows strictly `<= cursor`.
+  - `stats/engine.py`: unified Polars `StructuredQuery` engine for both-innings current-match lookups (no silent striker substitution), universal arbitrary H2H (with per-match evidence rows and auto-orientation), historical player stats and venue chase summaries across `venue`/`city`/`season`/`opposition`/`innings`/`phase`, and separated `replay` (strict `< state.date`) vs `archive` (through May 2026) scopes.
+  - `stats/parser.py`, `stats/replay.py`: shared server-side NL parser and session-scoped `query_context` follow-up memory (cleared on match switch or rewind), used identically by text and voice.
+  - `stats/api.py`, `web/desk.js`, `web/voice.js`, `web/index.html`, `web/desk.css`, `docs/CONTRACT.md`: unified `/stats/query` and `/speech/lookup` through the same handler; serialized `query_context` into `X-Replay-State` (backward-compatible with 6-element tokens); removed duplicate JS regex parsing; added Replay/Archive toggle (default `Replay`), `Understood:` transparency line, 1st-innings Scorecard tables, and updated ElevenAgents prompt/tool schema docs.
+  - `stats/tests/test_assistant_eval.py`: 100-question evaluation suite verified independently against raw CSVs plus voice anti-substitution, hosted `X-Replay-State` memory, and unseen regressions.
+- **Verification (local, non-voice):** `.venv\Scripts\python.exe -m pytest -v` → `28 passed, 1 warning in 6.96s`; `node --check web/desk.js` & `web/voice.js` exit `0`; `git diff --check` exit `0`.
+- **Untested / open:** live microphone/ElevenAgents round trip, updating the cloud ElevenAgents prompt/tool schema from `docs/CONTRACT.md`, and headless browser visual check (`playwright` not installed here).
+- **Next action:** Push commit to `origin/main` as `shubhusden`, deploy staged bundle (with `data/ipl.zip`) to Vercel `third-mic-ipl`, and verify live `/health`, `/stats/query`, and static console endpoints.
+
 
 
 

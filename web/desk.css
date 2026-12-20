@@ -151,6 +151,11 @@ h2{font-size:19px;gap:10px;letter-spacing:-.3px}
 #pin[aria-pressed=true]{color:var(--lime)}
 #result{padding:16px 0 10px;min-height:148px;flex:1}
 #query-label{color:var(--lime);overflow-wrap:anywhere}
+#understood{font:12px var(--mono);color:var(--muted);margin-top:4px;overflow-wrap:anywhere}
+.scope-toggle{display:inline-flex;border:1px solid #364449;border-radius:8px;overflow:hidden;background:#0d1619}
+.scope-btn{min-height:30px;padding:0 9px;border-radius:0;font:600 11px var(--mono);text-transform:uppercase;letter-spacing:.7px;color:var(--muted)}
+.scope-btn.active{background:#243332;color:var(--lime)}
+.scope-btn#mode-archive.active{background:#35241e;color:var(--orange)}
 #answer{font-size:clamp(22px,2vw,30px);font-weight:600;letter-spacing:-.6px;line-height:1.22;text-wrap:pretty;margin:10px 0;overflow-wrap:anywhere}
 #sources{gap:15px;flex-wrap:wrap}
 #sources button,.link{font-size:13px;padding:0;color:var(--muted)}
