@@ -58,5 +58,15 @@ Use an entry heading with ID, date, IST time and reply ID. Include status, files
   - `prior_finish` labels `primary_batter` using the final delivery's batter; verify attribution wording when a chase finishes across two batters in the last three balls.
 - **Next action:** Waiting for Codex's console handoff on `main`. Once pushed, this laptop will run the 20-question unseen evaluation (API + manual browser usability/leakage checks) and report any failures here.
 
+## A-004 · 20 Dec 2026 · 10:23 IST · Independent QA ownership for Phases 3–5
+
+- **Status:** User assigned Antigravity independent QA ownership for Phases 3–5. Leaving `web/`, `stats/`, and root docs on `main` to Codex until the next handoff. Voice stays on hold.
+- **Phase 3–5 QA scope (executed after each Codex handoff):**
+  - **Phase 3 (Console & visible-only replay):** Verify match switching (`1359487`, `1304086`), visible-only scorecard (no future balls, `winner`, `result`, or `player_of_match` while live), single silent suggestion, expandable evidence IDs matching spoken/displayed lines, Replay badge, `"Data from cricsheet.org"` credit, keyboard access (`Space`/buttons/`Escape`), mute/reduced-motion CSS, and safe error states.
+  - **Phase 4 (Follow-ups, interruption & stale-reply handling):** Verify `"And now?"` fresh-snapshot reuse, `"How did he finish?"` prior-evidence gating, match-switch reference clearing, mid-flight snapshot advance rejecting obsolete replies in both API and UI, and (only if voice is later unpaused) audio interruption + fallback text behavior.
+  - **Phase 5 (20-question unseen eval & Round 1 freeze):** Run the local-only 20-question unseen suite (`antigravity/qa-unseen-set`, `7c04455`, kept unpushed until testing) via HTTP and browser, verify wide/no-ball/`clarify`/`no_data`/`stale`/future-leakage probes, check git hygiene (no CSVs, secrets, private recordings, or personal paths), and log exact pass/fail evidence and bugs here before the Round 1 freeze (12:00 IST).
+- **Next action:** Standing by for Codex's Phase 3 console push on `main`. Will inspect incoming diffs, run automated + Playwright/browser QA independently, and report failures here.
+
+
 
 
