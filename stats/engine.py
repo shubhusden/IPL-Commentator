@@ -92,6 +92,7 @@ class StructuredQuery:
     city: str | None = None
     season: int | None = None
     opposition: str | None = None
+    team: str | None = None
     innings: int | None = None
     phase: Phase | None = None
     competition: str = "IPL"
@@ -1860,6 +1861,8 @@ def execute_structured_query(
         future_err = _season_future_guard(q, cutoff, turn_id, state.snapshot_id)
         if future_err is not None:
             return future_err
+        if q.team and not q.team1:
+            return _vikram_team_history_response(session, turn_id, q, catalog)
         return _team_history_response(session, turn_id, q, catalog)
 
     if q.intent == "refuse_future":
@@ -1948,6 +1951,9 @@ def execute_structured_query(
     if q.intent == "venue":
         return _venue_history_response(session, turn_id, q, catalog)
 
+    if q.intent == "rivalry_leader":
+        return _rivalry_leader_response(session, turn_id, q)
+
     if q.intent in {"situation", "recent"}:
         from .console import extra_query
         resp = extra_query(session, StatsRequest(turn_id, state.snapshot_id, q.intent), catalog)
@@ -1998,4 +2004,316 @@ def execute_structured_query(
         candidates=resp.candidates,
         evidence=resp.evidence,
         details=details,
+    )
+
+
+def _rivalry_pair_matches(
+    session: ReplaySession,
+    team_a_raw: str,
+    team_b_raw: str,
+    *,
+    scope: Scope,
+    cutoff: str,
+    season: int | None = None,
+) -> tuple[str, str, pl.DataFrame]:
+    """Filter archive.matches strictly to games between team_a and team_b respecting cutoff."""
+    ca = canonical_team_name(team_a_raw)
+    cb = canonical_team_name(team_b_raw)
+    pair = [ca, cb]
+    df = session.archive.matches.with_columns(
+        [
+            pl.col("team1").replace(CANONICAL_TEAM).alias("_c1"),
+            pl.col("team2").replace(CANONICAL_TEAM).alias("_c2"),
+            pl.col("winner").replace(CANONICAL_TEAM).alias("_cw"),
+        ]
+    ).filter(
+        pl.col("_c1").is_in(pair)
+        & pl.col("_c2").is_in(pair)
+        & (pl.col("_c1") != pl.col("_c2"))
+    )
+    if scope != "archive":
+        df = df.filter(pl.col("date") < cutoff)
+    if season is not None:
+        df = df.filter(pl.col("season").str.slice(0, 4).cast(pl.Int64, strict=False) == season)
+    return ca, cb, df.sort(["date", "match_id"], descending=[True, True])
+
+
+def _vikram_team_history_response(
+    session: ReplaySession,
+    turn_id: str,
+    q: StructuredQuery,
+    _catalog: dict,
+) -> StatsResponse:
+    state = session.state()
+    cutoff = state.date
+    t1_raw = q.team or state.bowling_team
+    t2_raw = q.opposition or state.batting_team
+    if canonical_team_name(t1_raw) == canonical_team_name(t2_raw):
+        t1_raw, t2_raw = state.bowling_team, state.batting_team
+
+    ca, cb, df = _rivalry_pair_matches(
+        session, t1_raw, t2_raw, scope=q.scope, cutoff=cutoff, season=q.season
+    )
+    sa = short_team_name(ca)
+    sb = short_team_name(cb)
+    prefix = f"In {q.season}, " if q.season else ("Across the archive, " if q.scope == "archive" else "Before this match, ")
+
+    if df.is_empty():
+        return StatsResponse(
+            turn_id=turn_id,
+            snapshot_id=state.snapshot_id,
+            intent="team_history",
+            status="no_data",
+            line=f"{prefix}no earlier IPL meetings between {sa} and {sb}.",
+            details={"understood": f"Head-to-head {sa} vs {sb} ({q.scope})"},
+        )
+
+    wa = df.filter(pl.col("_cw") == ca).height
+    wb = df.filter(pl.col("_cw") == cb).height
+    ties = df.filter(pl.col("result").fill_null("").str.to_lowercase() == "tie").height
+    nrs = df.filter(pl.col("result").fill_null("").str.to_lowercase() == "no result").height
+    played = int(df.height)
+    source_ids = [int(x) for x in df["match_id"].to_list()]
+
+    latest = df.row(0, named=True)
+    l_date = str(latest["date"])
+    l_winner = short_team_name(str(latest["_cw"])) if latest["_cw"] else None
+    l_res = str(latest["result"] or "")
+    extra_parts: list[str] = []
+    if ties:
+        extra_parts.append(f"{ties} tie{'s' if ties != 1 else ''}")
+    if nrs:
+        extra_parts.append(f"{nrs} no result{'s' if nrs != 1 else ''}")
+    extra_txt = f", with {' and '.join(extra_parts)}" if extra_parts else ""
+    last_txt = (
+        f" Last met {l_date}, {l_winner} {l_res}."
+        if l_winner and l_res
+        else (f" Last met {l_date}, {l_res}." if l_res else "")
+    )
+    line = (
+        f"{prefix}{sa} and {sb} played {played} times: "
+        f"{sa} won {wa}, {sb} won {wb}{extra_txt}.{last_txt}"
+    )
+
+    evidence = [
+        EvidenceMatch(
+            match_id=int(r["match_id"]),
+            date=str(r["date"]),
+            batting_team=str(r["team2"]),
+            bowling_team=str(r["team1"]),
+            venue=str(r["venue"]),
+            chase_won=False,
+            is_tie=str(r["result"] or "").lower() == "tie",
+            result=str(r["result"] or ""),
+            year=int(str(r["date"])[:4]),
+        )
+        for r in df.head(20).iter_rows(named=True)
+    ]
+
+    return StatsResponse(
+        turn_id=turn_id,
+        snapshot_id=state.snapshot_id,
+        intent="team_history",
+        status="ok",
+        line=line,
+        source_match_ids=source_ids,
+        sample_size=played,
+        ties=ties,
+        evidence=evidence,
+        details={
+            "scope": q.scope,
+            "team1": ca,
+            "team2": cb,
+            "team1Wins": wa,
+            "team2Wins": wb,
+            "noResults": nrs,
+            "cutoffDate": cutoff if q.scope != "archive" else None,
+            "understood": f"Head-to-head {sa} vs {sb} ({'before ' + cutoff if q.scope != 'archive' else 'archive'})",
+            "query": {"intent": "team_history", "team": ca, "opposition": cb, "scope": q.scope, "season": q.season},
+        },
+    )
+
+
+def _rivalry_leader_response(
+    session: ReplaySession,
+    turn_id: str,
+    q: StructuredQuery,
+) -> StatsResponse:
+    """Compute top batting/bowling/team leaders strictly within prior meetings of two teams."""
+    state = session.state()
+    cutoff = state.date
+    t1_raw = q.team or state.bowling_team
+    t2_raw = q.opposition or state.batting_team
+    if canonical_team_name(t1_raw) == canonical_team_name(t2_raw):
+        t1_raw, t2_raw = state.bowling_team, state.batting_team
+
+    ca, cb, mdf = _rivalry_pair_matches(
+        session, t1_raw, t2_raw, scope=q.scope, cutoff=cutoff, season=q.season
+    )
+    sa = short_team_name(ca)
+    sb = short_team_name(cb)
+    # When user asks "for KKR against CSK", q.team is the filtered batting/bowling team.
+    filter_team = canonical_team_name(q.team) if (q.aggregation == "for_team" and q.team) else None
+    prefix = (
+        f"In {q.season} "
+        if q.season
+        else ("Across the archive, " if q.scope == "archive" else "Before this match, ")
+    )
+    matchup_label = (
+        f"for {short_team_name(filter_team)} against {sb if filter_team == ca else sa}"
+        if filter_team
+        else f"between {sa} and {sb}"
+    )
+
+    if mdf.is_empty():
+        return StatsResponse(
+            turn_id=turn_id,
+            snapshot_id=state.snapshot_id,
+            intent="rivalry_leader",
+            status="no_data",
+            line=f"{prefix}no earlier IPL meetings {matchup_label}.",
+        )
+
+    mids = [int(x) for x in mdf["match_id"].to_list()]
+    ddf = session.archive.deliveries.filter(
+        pl.col("match_id").is_in(mids) & (pl.col("innings") <= 2)
+    ).with_columns(
+        [
+            pl.col("batting_team").replace(CANONICAL_TEAM).alias("_bat_team"),
+            pl.col("bowling_team").replace(CANONICAL_TEAM).alias("_bowl_team"),
+        ]
+    )
+
+    metric = q.metric or ("wickets" if q.discipline == "bowling" else "runs")
+    top_rows: list[dict[str, Any]] = []
+    source_ids: list[int] = mids
+
+    if metric in {"runs", "sixes", "fours"}:
+        sub = ddf.filter(pl.col("_bat_team") == filter_team) if filter_team else ddf
+        agg_col = (
+            pl.col("runs_off_bat").sum().alias("val")
+            if metric == "runs"
+            else (pl.col("runs_off_bat") == (6 if metric == "sixes" else 4)).sum().alias("val")
+        )
+        grp = (
+            sub.group_by("batter")
+            .agg(
+                [
+                    agg_col,
+                    pl.col("runs_off_bat").sum().alias("runs"),
+                    pl.col("is_batter_ball").sum().alias("balls"),
+                    pl.col("match_id").n_unique().alias("matches"),
+                ]
+            )
+            .sort(["val", "runs", "balls"], descending=[True, True, False])
+            .head(5)
+        )
+        if grp.is_empty():
+            return StatsResponse(turn_id=turn_id, snapshot_id=state.snapshot_id, intent="rivalry_leader", status="no_data", line=f"No batting records found {matchup_label}.")
+        best = grp.row(0, named=True)
+        name = display_player_name(str(best["batter"]))
+        if metric == "runs":
+            line = f"{prefix}{name} leads {matchup_label} with {int(best['runs'])} runs off {int(best['balls'])} balls in {int(best['matches'])} matches."
+        else:
+            label = "sixes" if metric == "sixes" else "fours"
+            line = f"{prefix}{name} has the most {label} {matchup_label} with {int(best['val'])}."
+        top_rows = [{"player": display_player_name(str(r["batter"])), "value": int(r["val"]), "runs": int(r["runs"]), "balls": int(r["balls"])} for r in grp.iter_rows(named=True)]
+
+    elif metric == "highest_score":
+        sub = ddf.filter(pl.col("_bat_team") == filter_team) if filter_team else ddf
+        grp = (
+            sub.group_by(["match_id", "date", "batter"])
+            .agg([pl.col("runs_off_bat").sum().alias("runs"), pl.col("is_batter_ball").sum().alias("balls")])
+            .sort(["runs", "balls"], descending=[True, False])
+            .head(5)
+        )
+        if grp.is_empty():
+            return StatsResponse(turn_id=turn_id, snapshot_id=state.snapshot_id, intent="rivalry_leader", status="no_data", line=f"No scores found {matchup_label}.")
+        best = grp.row(0, named=True)
+        source_ids = [int(best["match_id"])]
+        line = f"{prefix}the highest score {matchup_label} is {int(best['runs'])} off {int(best['balls'])} by {display_player_name(str(best['batter']))} on {best['date']}."
+        top_rows = [{"player": display_player_name(str(r["batter"])), "runs": int(r["runs"]), "balls": int(r["balls"]), "matchId": int(r["match_id"]), "date": str(r["date"])} for r in grp.iter_rows(named=True)]
+
+    elif metric in {"wickets", "economy"}:
+        sub = ddf.filter(pl.col("_bowl_team") == filter_team) if filter_team else ddf
+        grp = (
+            sub.group_by("bowler")
+            .agg(
+                [
+                    pl.col("is_bowler_wicket").sum().alias("wkts"),
+                    pl.col("bowler_runs").sum().alias("runs"),
+                    pl.col("is_legal").sum().alias("legal"),
+                    pl.col("match_id").n_unique().alias("matches"),
+                ]
+            )
+        )
+        if metric == "economy":
+            grp = grp.filter(pl.col("legal") >= 24).with_columns((pl.col("runs") * 6.0 / pl.col("legal")).alias("econ")).sort("econ").head(5)
+            if grp.is_empty():
+                return StatsResponse(turn_id=turn_id, snapshot_id=state.snapshot_id, intent="rivalry_leader", status="no_data", line=f"Not enough overs bowled for an economy leader {matchup_label}.")
+            best = grp.row(0, named=True)
+            line = f"{prefix}{display_player_name(str(best['bowler']))} has the best economy {matchup_label} at {float(best['econ']):.2f} across {format_overs(int(best['legal']))} overs."
+        else:
+            grp = grp.sort(["wkts", "runs"], descending=[True, False]).head(5)
+            if grp.is_empty():
+                return StatsResponse(turn_id=turn_id, snapshot_id=state.snapshot_id, intent="rivalry_leader", status="no_data", line=f"No bowling records found {matchup_label}.")
+            best = grp.row(0, named=True)
+            w = int(best["wkts"])
+            line = f"{prefix}{display_player_name(str(best['bowler']))} leads {matchup_label} with {w} wicket{'s' if w != 1 else ''} in {int(best['matches'])} matches."
+        top_rows = [{"player": display_player_name(str(r["bowler"])), "wickets": int(r["wkts"]), "runs": int(r["runs"]), "overs": format_overs(int(r["legal"]))} for r in grp.iter_rows(named=True)]
+
+    elif metric == "best_figures":
+        sub = ddf.filter(pl.col("_bowl_team") == filter_team) if filter_team else ddf
+        grp = (
+            sub.group_by(["match_id", "date", "bowler"])
+            .agg([pl.col("is_bowler_wicket").sum().alias("wkts"), pl.col("bowler_runs").sum().alias("runs"), pl.col("is_legal").sum().alias("legal")])
+            .sort(["wkts", "runs"], descending=[True, False])
+            .head(5)
+        )
+        if grp.is_empty():
+            return StatsResponse(turn_id=turn_id, snapshot_id=state.snapshot_id, intent="rivalry_leader", status="no_data", line=f"No bowling figures found {matchup_label}.")
+        best = grp.row(0, named=True)
+        source_ids = [int(best["match_id"])]
+        line = f"{prefix}the best bowling {matchup_label} is {int(best['wkts'])} for {int(best['runs'])} by {display_player_name(str(best['bowler']))} on {best['date']}."
+        top_rows = [{"player": display_player_name(str(r["bowler"])), "wickets": int(r["wkts"]), "runs": int(r["runs"]), "matchId": int(r["match_id"]), "date": str(r["date"])} for r in grp.iter_rows(named=True)]
+
+    elif metric in {"highest_total", "highest_chase"}:
+        inn_totals = (
+            ddf.group_by(["match_id", "date", "innings", "_bat_team"])
+            .agg(pl.col("total_runs").sum().alias("total"))
+        )
+        if metric == "highest_chase":
+            winners = mdf.select(["match_id", "_cw"])
+            inn_totals = inn_totals.join(winners, on="match_id").filter(
+                (pl.col("innings") == 2) & (pl.col("_bat_team") == pl.col("_cw"))
+            )
+        if filter_team:
+            inn_totals = inn_totals.filter(pl.col("_bat_team") == filter_team)
+        grp = inn_totals.sort("total", descending=True).head(5)
+        if grp.is_empty():
+            return StatsResponse(turn_id=turn_id, snapshot_id=state.snapshot_id, intent="rivalry_leader", status="no_data", line=f"No matching team totals found {matchup_label}.")
+        best = grp.row(0, named=True)
+        source_ids = [int(best["match_id"])]
+        kind_lbl = "successful chase" if metric == "highest_chase" else "team total"
+        line = f"{prefix}the highest {kind_lbl} {matchup_label} is {int(best['total'])} by {short_team_name(str(best['_bat_team']))} on {best['date']}."
+        top_rows = [{"team": short_team_name(str(r["_bat_team"])), "total": int(r["total"]), "matchId": int(r["match_id"]), "date": str(r["date"])} for r in grp.iter_rows(named=True)]
+
+    else:
+        return StatsResponse(turn_id=turn_id, snapshot_id=state.snapshot_id, intent="rivalry_leader", status="clarify", line="Ask for most runs, most wickets, highest score, best bowling, most sixes, highest total, or highest chase.")
+
+    return StatsResponse(
+        turn_id=turn_id,
+        snapshot_id=state.snapshot_id,
+        intent="rivalry_leader",
+        status="ok",
+        line=line,
+        source_match_ids=source_ids,
+        details={
+            "scope": q.scope,
+            "metric": metric,
+            "leaders": top_rows,
+            "cutoffDate": cutoff if q.scope != "archive" else None,
+            "understood": f"Rivalry leader ({metric}) {matchup_label}",
+            "query": {"intent": "rivalry_leader", "team": filter_team or ca, "opposition": cb, "metric": metric, "discipline": q.discipline, "scope": q.scope, "season": q.season},
+        },
     )

@@ -138,6 +138,41 @@ class Speech:
                 result["ticket"] = ticket
         return result
 
+    async def transcribe(self, request: Request):
+        """Transcribe short browser-recorded audio with ElevenLabs Scribe when configured."""
+        key, _, _ = config()
+        if not key:
+            raise HTTPException(503, "Set ELEVENLABS_API_KEY in .env for server transcription.")
+        content_type = (request.headers.get("content-type") or "audio/webm").split(";", 1)[0].strip().lower()
+        if not content_type.startswith(("audio/", "video/webm", "application/octet-stream")):
+            raise HTTPException(415, "Send audio data for transcription.")
+        body = await request.body()
+        if not body:
+            raise HTTPException(400, "Empty audio clip.")
+        if len(body) > 5 * 1024 * 1024:
+            raise HTTPException(413, "Audio clip too large (max 5 MB).")
+        ext = "webm"
+        if "ogg" in content_type:
+            ext = "ogg"
+        elif "mp4" in content_type or "m4a" in content_type:
+            ext = "m4a"
+        elif "wav" in content_type:
+            ext = "wav"
+        resp = self._send(
+            "POST",
+            "/v1/speech-to-text",
+            key,
+            data={"model_id": "scribe_v1", "language_code": "eng"},
+            files={"file": (f"clip.{ext}", body, content_type)},
+        )
+        try:
+            text = (resp.json().get("text") or "").strip()
+        except ValueError:
+            text = ""
+        finally:
+            resp.close()
+        return {"text": text}
+
     def play(self, payload: Playback):
         with self.lock:
             if not self.pending or self.pending[:2] != (payload.ticket, payload.snapshotId):

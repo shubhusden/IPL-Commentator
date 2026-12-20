@@ -1,4 +1,5 @@
 import {bindVoice,deskFetch} from "./voice.js";
+import {bindVikram} from "./vikram.js";
 
 // Third Mic · Voice-First IPL Assistant with optional 3-page Replay Desk.
 // Default landing view is the minimal Voice Stage; "take me to the scoreboard" opens Page 3.
@@ -128,15 +129,15 @@ function setPage(page, pushHash=true, matchId=null) {
   if(page !== "desk" && page !== "voice") cancel();
   currentPage = page;
   $("banner").hidden = true;
-  if($("page-voice")) $("page-voice").hidden = page !== "voice";
+  $("page-vikram").hidden = page !== "vikram";
   $("page-welcome").hidden = page !== "welcome";
   $("page-search").hidden = page !== "search";
   $("page-desk").hidden = page !== "desk";
   $("keys").hidden = page !== "desk";
-  if($("nav-voice")) $("nav-voice").hidden = page === "voice";
+  $("nav-voice").hidden = page === "vikram";
 
   const back = $("nav-back");
-  if(page === "voice"){
+  if(page === "vikram" || page === "welcome"){
     back.hidden = true;
   } else if(page === "welcome"){
     back.hidden = false;
@@ -149,7 +150,7 @@ function setPage(page, pushHash=true, matchId=null) {
     text("nav-back","← Change match");
   }
 
-  const active = page === "voice" ? $("page-voice") : page === "welcome" ? $("page-welcome") : page === "search" ? $("page-search") : $("page-desk");
+  const active = page === "vikram" ? $("page-vikram") : page === "welcome" ? $("page-welcome") : page === "search" ? $("page-search") : $("page-desk");
   if(pushHash && active){
     active.classList.remove("stage-in");
     void active.offsetWidth;
@@ -880,9 +881,55 @@ window.addEventListener("popstate", () => {
   routeFromHash(false);
 });
 
+const vikram = bindVikram({
+  deskFetch,
+  getMode: () => mode,
+  onDeskSync: data => {
+    current = data.desk;
+    if(data.matchChanged || data.activeMatchId !== teamHistory?.matchId){
+      teamHistory = null;
+      api("/matches/"+data.activeMatchId+"/team-history").then(h => {
+        teamHistory = h;
+        if(currentPage === "desk") renderTeamHistory();
+      }).catch(() => {});
+    }
+    if(currentPage === "desk"){
+      render();
+      renderTeamHistory();
+    }
+  },
+});
+
+$("nav-voice").onclick = () => setPage("vikram");
+$("btn-open-desk").onclick = async () => {
+  vikram.pauseForVisualDesk();
+  if(current?.replay?.match_id){
+    setPage("desk", true, current.replay.match_id);
+    await ensureCatalog();
+    $("loader").hidden = true;
+    $("desk-content").hidden = false;
+    render();
+    if(!teamHistory || teamHistory.matchId !== current.replay.match_id){
+      teamHistory = await api("/matches/"+current.replay.match_id+"/team-history").catch(() => null);
+    }
+    renderTeamHistory();
+    query({intent:current.replay.is_innings_complete ? "closing_line" : "chase_history"}, true);
+  } else {
+    setPage("welcome");
+    ensureCatalog();
+  }
+};
+
 async function routeFromHash(push=false) {
-  const hash = location.hash || "#voice";
+  const hash = location.hash || "#vikram";
+  if(hash === "#welcome"){
+    vikram.pauseForVisualDesk();
+    setPage("welcome", push);
+    ensureCatalog();
+    return;
+  }
   if(hash.startsWith("#desk/")){
+    vikram.pauseForVisualDesk();
     const id = Number(hash.slice(6));
     if(id){
       selectedMatchId = id;
@@ -891,18 +938,14 @@ async function routeFromHash(push=false) {
     }
   }
   if(hash === "#search"){
+    vikram.pauseForVisualDesk();
     setPage("search", push);
     await ensureCatalog();
     $("match-search-input").focus();
     return;
   }
-  if(hash === "#welcome"){
-    setPage("welcome", push);
-    ensureCatalog();
-    return;
-  }
-  setPage("voice", push);
-  await Promise.all([ensureActiveState(), ensureCatalog()]);
+  setPage("vikram", push);
+  ensureCatalog();
 }
 
 routeFromHash(false);

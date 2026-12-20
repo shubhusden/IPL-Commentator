@@ -55,6 +55,14 @@ _CURRENT_MATCH_RE = re.compile(
 _ARCHIVE_RE = re.compile(
     r"\b(?:entire archive|full archive|through 2026|all[\s-]time|in the archive|overall archive)\b"
 )
+_REPLAY_RE = re.compile(
+    r"\b(?:prior to (?:today|tonight|this (?:match|game|innings|clash))|"
+    r"before (?:today|tonight|this (?:match|game|innings|clash))|"
+    r"up ?to (?:today|this (?:match|game))|"
+    r"until (?:today|this (?:match|game))|"
+    r"in (?:previous|earlier) (?:matches|games|meetings|seasons)|"
+    r"earlier (?:matches|games)|replay mode)\b"
+)
 _WAKE_PREFIX_RE = re.compile(
     r"^(?:(?:hello|hey|hi|ok|okay)\s+(?:vikram|vikaram|bikram|vidhita|vidita)[,\s]+)",
     flags=re.I,
@@ -957,3 +965,118 @@ def parse_question(
         return StructuredQuery(intent="bowler", discipline="bowling", metric=metric or "summary", scope="current_match"), False
 
     return StructuredQuery(intent="clarify", scope=eff_scope), False
+
+
+def _find_teams_in_order(text: str) -> list[str]:
+    """Find distinct canonical IPL teams mentioned in text (ignoring 'at/in <city>')."""
+    low = _norm(text)
+    padded = f" {low} "
+    hits: list[tuple[int, int, str]] = []
+    used_spans: list[tuple[int, int]] = []
+    for alias in _TEAM_KEYS:
+        a_norm = _norm(alias)
+        needle = f" {a_norm} "
+        start = 0
+        while True:
+            idx = padded.find(needle, start)
+            if idx == -1:
+                break
+            end = idx + len(needle) - 1
+            before = padded[:idx].rstrip()
+            after = padded[end:]
+            if before.endswith((" at", " in")) and not re.match(r"^\s+(?:vs\.?|versus|and)\b", after):
+                start = idx + 1
+                continue
+            if any(not (end <= s or idx >= e) for s, e in used_spans):
+                start = idx + 1
+                continue
+            used_spans.append((idx, end))
+            hits.append((idx, end, TEAM_ALIASES[alias]))
+            start = end
+    hits.sort(key=lambda item: item[0])
+    ordered: list[str] = []
+    for _, _, team in hits:
+        if team not in ordered:
+            ordered.append(team)
+    return ordered
+
+
+def _parse_rivalry_or_team_history(
+    raw: str,
+    low: str,
+    eff_scope: Scope,
+) -> StructuredQuery | None:
+    """Detect team head-to-head and rivalry leaderboard questions before player lookup."""
+    season, work = _extract_season(raw)
+    teams = _find_teams_in_order(work)
+    mentions_pair = bool(
+        re.search(
+            r"\b(?:these two teams|both teams|between them|this rivalry|in this matchup|each other|team history)\b",
+            low,
+        )
+    )
+    has_two_teams = len(teams) >= 2
+
+    # Detect explicit "for <team>" filter (e.g. "most wickets for KKR against CSK")
+    for_team: str | None = None
+    m_for = re.search(r"\bfor\s+(?:the\s+)?([a-z\s]+?)(?:\s+(?:against|vs\.?|versus|in)\b|$)", _norm(work))
+    if m_for:
+        resolved_for = resolve_team(m_for.group(1).strip())
+        if resolved_for:
+            for_team = resolved_for
+
+    # Rivalry leaderboards (most runs, most wickets, highest score, best bowling, etc.)
+    leader_specs: list[tuple[str, Discipline | None, str]] = [
+        (r"\bhighest (?:successful )?chase\b|\bbiggest chase\b", None, "highest_chase"),
+        (r"\bhighest (?:team )?total\b|\bhighest team score\b|\bbiggest total\b", None, "highest_total"),
+        (r"\bhighest (?:individual )?score\b|\bbest (?:individual )?score\b|\btop (?:individual )?score\b", "batting", "highest_score"),
+        (r"\bbest bowling\b|\bbest figures\b|\bbest spell\b", "bowling", "best_figures"),
+        (r"\bmost sixes\b|\bhighest sixes\b|\bmost 6s\b", "batting", "sixes"),
+        (r"\bmost fours\b|\bmost 4s\b", "batting", "fours"),
+        (r"\bbest economy\b|\blowest economy\b", "bowling", "economy"),
+        (r"\b(?:most|top|leading|highest) (?:runs?|run[- ]scorer|scorer)\b|\btop batter\b", "batting", "runs"),
+        (r"\b(?:most|top|leading) (?:wickets?|wicket[- ]taker|wkts?)\b|\btop bowler\b", "bowling", "wickets"),
+    ]
+    if has_two_teams or mentions_pair:
+        for pat, disc, metric in leader_specs:
+            if re.search(pat, low):
+                t_a = for_team or (teams[0] if len(teams) >= 1 else None)
+                t_b = None
+                if len(teams) >= 2:
+                    t_b = teams[1] if teams[0] == t_a else teams[0]
+                elif len(teams) == 1 and teams[0] != t_a:
+                    t_b = teams[0]
+                return StructuredQuery(
+                    intent="rivalry_leader",
+                    team=t_a,
+                    opposition=t_b,
+                    discipline=disc,
+                    metric=metric,
+                    aggregation="for_team" if for_team else "overall",
+                    season=season,
+                    scope="archive" if eff_scope == "archive" else "replay",
+                )
+
+    # Team head-to-head ("CSK vs KKR head to head", "history between CSK and KKR", "who leads between them")
+    is_h2h_phrase = bool(
+        re.search(
+            r"\b(?:head[- ]to[- ]head|h2h|team history|history|record|rivalry|meetings?|played|"
+            r"won|wins|who leads|leads|last (?:met|time|meeting)|previous (?:meetings?|games?))\b",
+            low,
+        )
+    )
+    if (has_two_teams and is_h2h_phrase) or (
+        mentions_pair and is_h2h_phrase
+    ) or (
+        has_two_teams and re.fullmatch(r"(?:the\s+)?[a-z\s]+(?:vs\.?|versus|and)[a-z\s]+", _norm(work)) is not None
+        and not re.search(r"\b(?:take me|load|open|switch|show me|find)\b", low)
+    ):
+        return StructuredQuery(
+            intent="team_history",
+            team=teams[0] if len(teams) >= 1 else None,
+            opposition=teams[1] if len(teams) >= 2 else None,
+            season=season,
+            scope="archive" if eff_scope == "archive" else "replay",
+        )
+
+    return None
