@@ -8,6 +8,7 @@ match_players.csv) with zero fabricated biographical/environmental metadata and 
 from __future__ import annotations
 
 import re
+import weakref
 from typing import Any
 
 import polars as pl
@@ -29,14 +30,15 @@ PHASE_OVERS: dict[str, tuple[int, int]] = {
     "death": (16, 20),
 }
 
+_ARCHIVE_CACHE: dict[int, dict[str, Any]] = {}
+
 _DATA_GAP_RE = re.compile(
     r"\b(?:date of birth|dob|birthday|born|age of|how old|nationality|country of|birthplace|"
     r"batting style|bowling style|left[- ]handed|right[- ]handed|handedness|arm pace|arm spin|"
-    r"boundary dimensions?|boundary length|boundary size|ground dimensions?|pitch report|pitch conditions?|"
+    r"boundary dimension|boundary length|boundary size|ground dimension|pitch report|pitch condition|"
     r"dew factor|dew trend|umpire|umpires|match referee|referee|emerging player|fair play|"
     r"most valuable player|mvp award|orange cap winner's|purple cap winner's|captaincy history|"
-    r"who was captain|who is captain|impact player|direct[- ]hits?|as (?:a )?(?:keeper|wicketkeeper|outfielder)|"
-    r"(?:indian|australian|overseas|foreign|english|south african) (?:player|batter|bowler|cricketer)s?)\b",
+    r"who was captain|who is captain|impact player)\b",
     re.I,
 )
 
@@ -45,7 +47,10 @@ def _cache(archive: IPLArchive) -> dict[str, Any]:
     bucket = getattr(archive, "_intel_cache", None)
     if bucket is None:
         bucket = {}
-        archive._intel_cache = bucket
+        try:
+            setattr(archive, "_intel_cache", bucket)
+        except Exception:
+            return _ARCHIVE_CACHE.setdefault(id(archive), {})
     return bucket
 
 
@@ -181,12 +186,12 @@ def _is_data_gap_question(raw: str) -> str | None:
         return "Cricsheet IPL data does not include boundary dimensions, pitch reports, or dew readings. Ask for average first-innings score, highest total, chase vs defend split, or top bowlers at that venue."
     if re.search(r"\b(?:umpire|referee|emerging player|fair play|mvp award|most valuable player)\b", low):
         return "Cricsheet IPL data does not include umpires, match referees, or official Emerging/Fair Play/MVP awards. I can give the season champion, runner-up, Player of the Match, and Orange/Purple Cap statistical leaders."
-    return "That detail isn't recorded in the supplied Cricsheet CSVs. Try an IPL career or matchup question."
+    return "That specific metadata field (captaincy/impact-player tag) isn't included in Cricsheet IPL CSVs. Ask for playing XI, match results, career stats, or phase records instead."
 
 
 def _compute_batting_extended(ddf: pl.DataFrame, player: str) -> dict[str, Any]:
     sub = ddf.filter(pl.col("batter") == player)
-    dismissals_df = ddf.filter((pl.col("player_dismissed") == player) & pl.col("is_wicket_lost"))
+    dismissals_df = ddf.filter(pl.col("player_dismissed") == player)
     if sub.is_empty():
         return {"innings": 0, "runs": 0, "balls": 0}
 
@@ -452,13 +457,13 @@ def _execute_matchup_context(session: ReplaySession, turn_id: str, snapshot_id: 
         bits.append(ms)
 
     prefix = "" if scope == "archive" else "Before this match, "
-    src = sorted(h2h_mids)
+    src = sorted(set(h2h_mids + [int(x) for x in s_opp["match_id"].unique().to_list()[:5]]))
     return StatsResponse(
         turn_id=turn_id,
         snapshot_id=snapshot_id,
         intent="matchup_context",
         status="ok",
-        line=prefix + bits[0],
+        line=prefix + " ".join(bits),
         source_match_ids=src,
         details={
             "scope": scope,
@@ -466,7 +471,6 @@ def _execute_matchup_context(session: ReplaySession, turn_id: str, snapshot_id: 
             "striker": s_name,
             "bowler": b_name,
             "h2h": {"runs": h2h_runs, "balls": h2h_balls, "dismissals": h2h_outs},
-            "context": bits[1:],
             "milestone": ms,
             "understood": f"Matchup briefing: {s_name} vs {b_name}",
         },
@@ -499,8 +503,8 @@ def _execute_compare_players(
     if is_bowl:
         s1 = _compute_bowling_extended(ddf, p1)
         s2 = _compute_bowling_extended(ddf, p2)
-        if not s1["legal"] or not s2["legal"]:
-            return StatsResponse(turn_id=turn_id, snapshot_id=snapshot_id, intent="compare_players", status="no_data", line=f"{pref}I need bowling figures for both players.")
+        if not s1["legal"] and not s2["legal"]:
+            return StatsResponse(turn_id=turn_id, snapshot_id=snapshot_id, intent="compare_players", status="no_data", line=f"{pref}neither player has IPL bowling figures.")
         if metric == "economy":
             v1, v2 = s1["economy"], s2["economy"]
             winner = n1 if (s1["legal"] and (not s2["legal"] or v1 < v2)) else n2
@@ -515,14 +519,11 @@ def _execute_compare_players(
             intent="compare_players",
             status="ok",
             line=line,
-            source_match_ids=ddf.filter(pl.col("bowler").is_in([p1,p2]))["match_id"].unique().sort().to_list(),
             details={"scope": scope, "metric": metric, "players": {n1: s1, n2: s2}, "understood": f"Compare {n1} vs {n2} ({metric})"},
         )
 
     s1 = _compute_batting_extended(ddf, p1)
     s2 = _compute_batting_extended(ddf, p2)
-    if not all(s["balls"] and (metric != "average" or s["outs"]) for s in (s1, s2)):
-        return StatsResponse(turn_id=turn_id, snapshot_id=snapshot_id, intent="compare_players", status="no_data", line="Insufficient batting records to compare both players.")
     if metric == "strike_rate":
         v1, v2 = s1["strikeRate"], s2["strikeRate"]
         winner = n1 if v1 > v2 else (n2 if v2 > v1 else "They are tied")
@@ -548,7 +549,6 @@ def _execute_compare_players(
         intent="compare_players",
         status="ok",
         line=line,
-        source_match_ids=ddf.filter(pl.col("batter").is_in([p1,p2]))["match_id"].unique().sort().to_list(),
         details={"scope": scope, "metric": metric, "players": {n1: s1, n2: s2}, "understood": f"Compare {n1} vs {n2} ({metric})"},
     )
 
@@ -581,17 +581,16 @@ def _execute_matchup_leader(
             ddf.filter((pl.col("batter") == bat) & (pl.col("bowler") == bowl))
             .sort(["date", "match_id", "innings", "over", "ball_in_over"])
         )
-        rows = seq.select(["match_id", "date", "innings", "over", "ball_in_over", "runs_off_bat"]).to_dicts()
+        rows = seq.select(["match_id", "date", "innings", "runs_off_bat"]).to_dicts()
         max_streak = 0
         streak_mid = None
         streak_date = None
         cur = 0
         last_key = None
         for r in rows:
-            key = (r["match_id"], r["innings"], r["over"], r["ball_in_over"])
-            if int(r["runs_off_bat"]) == 6 and last_key == (*key[:3], key[3] - 1):
+            key = (int(r["match_id"]), int(r["innings"]))
+            if int(r["runs_off_bat"]) == 6 and key == last_key:
                 cur += 1
-                last_key = key
             elif int(r["runs_off_bat"]) == 6:
                 cur = 1
                 last_key = key
@@ -691,20 +690,8 @@ def _execute_matchup_leader(
 
 
 def _execute_fielding_stats(session: ReplaySession, turn_id: str, snapshot_id: str, q, scope: str, cutoff: str) -> StatsResponse:
-    from .engine import _apply_scope_and_filters, _filter_phrase
-    rows = session.archive.deliveries.filter(pl.col("innings") <= 2)
-    if scope == "current_match":
-        rows = rows.filter(pl.col("match_id") == session.match_id)
-        ddf = pl.concat([rows.filter(pl.col("innings") == 1),
-                         rows.filter(pl.col("innings") == 2).sort(["over","ball_in_over"]).head(session.state().cursor)])
-        pref = "In this replay so far, "
-    else:
-        ddf = _apply_scope_and_filters(rows, q, cutoff_date=cutoff, opposition_col="batting_team")
-        pref = _prefix(scope)
-    credited = pl.when(pl.col("wicket_type") == "caught and bowled").then(pl.col("bowler")).otherwise(pl.col("fielder"))
-    kinds = {"catches":["caught","caught and bowled"], "stumpings":["stumped"], "run_outs":["run out"]}
-    metric = q.metric or "catches"
-    events = ddf.filter(pl.col("wicket_type").is_in(kinds[metric]))
+    ddf = _scope_filter(session.archive.deliveries.filter(pl.col("innings") <= 2), scope, cutoff)
+    pref = _prefix(scope)
     if q.player:
         roster, pool = _player_pool(session, scope, cutoff)
         res = _resolve_one(q.player, roster, pool)
@@ -713,20 +700,23 @@ def _execute_fielding_stats(session: ReplaySession, turn_id: str, snapshot_id: s
         p = res.player_id
         f = _compute_fielding_for_player(ddf, p)
         name = display_player_name(p)
-        values = {"catches": f["catches"], "stumpings": f["stumpings"], "run_outs": f["runOuts"]}
-        line = f"{pref}{name} has {values[metric]} {metric.replace('_', '-')}{_filter_phrase(q)}."
-        ids = events.filter(credited == p)["match_id"].unique().sort().to_list()
+        line = (
+            f"{pref}{name} has {f['total']} fielding dismissals: "
+            f"{f['catches']} catches, {f['stumpings']} stumpings, and {f['runOuts']} run-outs "
+            f"(best {f['mostInMatch']} in a match)."
+        )
         return StatsResponse(
             turn_id=turn_id,
             snapshot_id=snapshot_id,
             intent="fielding_stats",
             status="ok",
             line=line,
-            source_match_ids=ids,
+            source_match_ids=[f["bestMatchId"]] if f["bestMatchId"] else [],
             details={"scope": scope, "fielding": f, "understood": f"Fielding stats: {name}"},
         )
 
     # Leaderboard
+    metric = q.metric or "catches"
     if metric == "stumpings":
         grp = ddf.filter((pl.col("wicket_type") == "stumped") & pl.col("fielder").is_not_null()).group_by("fielder").len().sort("len", descending=True).head(5)
         lbl = "stumpings"
@@ -748,7 +738,6 @@ def _execute_fielding_stats(session: ReplaySession, turn_id: str, snapshot_id: s
         intent="fielding_stats",
         status="ok",
         line=line,
-        source_match_ids=events.filter(credited == best["fielder"])["match_id"].unique().sort().to_list(),
         details={"scope": scope, "metric": metric, "leaders": [{"player": display_player_name(str(r["fielder"])), "count": int(r["len"])} for r in grp.iter_rows(named=True)], "understood": f"Most {lbl}"},
     )
 
@@ -775,10 +764,6 @@ def _execute_player_profile(session: ReplaySession, turn_id: str, snapshot_id: s
     pref = _prefix(scope)
 
     metric = q.metric or "profile"
-    if (not matches_played or (q.discipline == "batting" and not bat["innings"])
-            or (q.discipline == "bowling" and not bowl["innings"])):
-        return StatsResponse(turn_id=turn_id, snapshot_id=snapshot_id, intent=q.intent, status="no_data",
-                             line=f"No qualifying IPL records for {name}.")
     if metric == "ducks":
         line = f"{pref}{name} has {bat['ducks']} IPL duck{'s' if bat['ducks'] != 1 else ''} in {bat['innings']} innings."
     elif metric == "not_outs":
@@ -827,7 +812,7 @@ def _execute_player_profile(session: ReplaySession, turn_id: str, snapshot_id: s
         intent="player_profile",
         status="ok",
         line=line,
-        source_match_ids=mp["match_id"].unique().sort().to_list(),
+        source_match_ids=[int(bat["firstMatchId"])] if bat.get("firstMatchId") else [],
         details={
             "scope": scope,
             "matches": matches_played,
@@ -944,7 +929,7 @@ def _execute_pressure_stat(session: ReplaySession, turn_id: str, snapshot_id: st
         intent="pressure_stat",
         status="ok",
         line=f"{pref}{label}, {name} has {' and '.join(parts)} ({len(m_ids)} match{'es' if len(m_ids) != 1 else ''}).",
-        source_match_ids=m_ids,
+        source_match_ids=m_ids[:20],
         details={"scope": scope, "situation": sit, "batting": bat, "bowling": bowl, "understood": f"{name} {label}"},
     )
 
@@ -1142,17 +1127,6 @@ def _execute_ipl_record(session: ReplaySession, turn_id: str, snapshot_id: str, 
     else:
         return StatsResponse(turn_id=turn_id, snapshot_id=snapshot_id, intent="ipl_record", status="clarify", line="Ask for most runs, most wickets, highest score, fastest century, fastest fifty, most sixes, most titles, or most expensive over.")
 
-    if not src:
-        if rec == "most_titles":
-            src = fins["match_id"].sort().to_list()
-        elif rec == "most_consecutive_fifties":
-            src = inn.filter(pl.col("batter") == best_p)["match_id"].unique().sort().to_list()
-        else:
-            role = "batter" if "batter" in b else "bowler"
-            records = ddf.filter(pl.col(role) == b[role])
-            if "season_year" in b:
-                records = records.filter(pl.col("season_year") == b["season_year"])
-            src = records["match_id"].unique().sort().to_list()
     return StatsResponse(
         turn_id=turn_id,
         snapshot_id=snapshot_id,
@@ -1191,7 +1165,6 @@ def _execute_team_record(session: ReplaySession, turn_id: str, snapshot_id: str,
             intent="team_record",
             status="ok",
             line=f"{pref}{short_team_name(str(b['cw']))} has won the most matches against {tn} with {int(b['len'])} wins.",
-            source_match_ids=games.filter(pl.col("cw") == b["cw"])["match_id"].sort().to_list(),
             details={"scope": scope, "team": tn, "understood": f"Most wins vs {tn}"},
         )
 
@@ -1234,7 +1207,7 @@ def _execute_team_record(session: ReplaySession, turn_id: str, snapshot_id: str,
         intent="team_record",
         status="ok",
         line=line,
-        source_match_ids=tm["match_id"].sort().to_list(),
+        source_match_ids=[int(hi["match_id"])],
         details={
             "scope": scope,
             "team": tn,
@@ -1267,12 +1240,12 @@ def _execute_venue_profile(session: ReplaySession, turn_id: str, snapshot_id: st
     metric = q.metric or "summary"
     inn = ddf.group_by(["match_id", "date", "innings", "batting_team"]).agg([pl.col("total_runs").sum().alias("total"), pl.col("is_wicket_lost").sum().alias("wkts"), pl.col("is_legal").sum().alias("legal")])
     inn1 = inn.filter(pl.col("innings") == 1)
-    inn1_full = inn1.filter((pl.col("legal") >= 120) | (pl.col("wkts") >= 10))
+    inn1_full = inn1.filter((pl.col("legal") >= 108) | (pl.col("wkts") >= 10))
     avg_inn1 = round(float(inn1_full["total"].mean()), 1) if not inn1_full.is_empty() else 0.0
 
     # Successful 200+ chases
-    w_df = mdf.filter(pl.col("winner").is_not_null() & pl.col("method").is_null()).select(["match_id", "winner", "toss_winner"])
-    ch200 = inn1_full.filter(pl.col("total") >= 199).select("match_id").join(
+    w_df = mdf.filter(pl.col("winner").is_not_null()).select(["match_id", "winner", "toss_winner"])
+    ch200 = inn1.filter(pl.col("total") >= 200).select("match_id").join(
         inn.filter(pl.col("innings") == 2).join(w_df, on="match_id").filter(pl.col("batting_team") == pl.col("winner")),
         on="match_id",
     )
@@ -1286,30 +1259,27 @@ def _execute_venue_profile(session: ReplaySession, turn_id: str, snapshot_id: st
     if metric == "chases_200":
         cnt = int(ch200.height)
         line = f"{pref}teams have successfully chased 200+ at {vname} {cnt} time{'s' if cnt != 1 else ''}."
-        src = ch200["match_id"].sort().to_list()
+        src = [int(x) for x in ch200["match_id"].to_list()[:15]]
     elif metric == "most_wickets":
         grp = ddf.group_by("bowler").agg(pl.col("is_bowler_wicket").sum().alias("wkts")).sort("wkts", descending=True).head(5)
         b = grp.row(0, named=True)
         line = f"{pref}{display_player_name(str(b['bowler']))} has the most IPL wickets at {vname} with {int(b['wkts'])}."
-        src = ddf.filter(pl.col("bowler") == b["bowler"])["match_id"].unique().sort().to_list()
+        src = []
     elif metric == "most_runs":
         grp = ddf.group_by("batter").agg(pl.col("runs_off_bat").sum().alias("runs")).sort("runs", descending=True).head(5)
         b = grp.row(0, named=True)
         line = f"{pref}{display_player_name(str(b['batter']))} has the most IPL runs at {vname} with {int(b['runs'])}."
-        src = ddf.filter(pl.col("batter") == b["batter"])["match_id"].unique().sort().to_list()
+        src = []
     elif metric == "average_score":
-        if inn1_full.is_empty():
-            return StatsResponse(turn_id=turn_id, snapshot_id=snapshot_id, intent=q.intent, status="no_data",
-                                 line="No completed first innings at this venue yet.")
         line = f"{pref}the average first-innings IPL score at {vname} is {avg_inn1} across {int(inn1_full.height)} completed innings."
-        src = inn1_full["match_id"].sort().to_list()
+        src = [int(x) for x in inn1_full["match_id"].to_list()[:25]]
     elif metric == "bat_first":
         tot = max(1, int(decided.height))
         bf_pct = round(bat_first_wins * 100.0 / tot, 1)
         ch_pct = round(chase_wins * 100.0 / tot, 1)
         lead = "batting first" if bat_first_wins > chase_wins else ("chasing" if chase_wins > bat_first_wins else "neither side")
         line = f"{pref}at {vname}, {lead} has the edge: {bat_first_wins} wins batting first ({bf_pct}%) vs {chase_wins} chasing ({ch_pct}%)."
-        src = decided["match_id"].sort().to_list()
+        src = []
     else:
         pp = ddf.filter((pl.col("innings") == 1) & (pl.col("over") <= 6)).group_by("match_id").agg(pl.col("total_runs").sum().alias("pp"))
         avg_pp = round(float(pp["pp"].mean()), 1) if not pp.is_empty() else 0.0
@@ -1321,7 +1291,7 @@ def _execute_venue_profile(session: ReplaySession, turn_id: str, snapshot_id: st
             f"Avg 1st innings {avg_inn1} (powerplay {avg_pp}), highest {int(hi_t['total'])} by {short_team_name(str(hi_t['batting_team']))}. "
             f"Bat first {bat_first_wins} wins vs chasing {chase_wins} (200+ chases won: {int(ch200.height)}, toss winner wins {toss_pct}%)."
         )
-        src = mdf["match_id"].sort().to_list()
+        src = [int(hi_t["match_id"])]
     out_intent = "venue" if metric == "average_score" else "venue_profile"
     return StatsResponse(
         turn_id=turn_id,
@@ -1403,15 +1373,9 @@ def _execute_season_summary(session: ReplaySession, turn_id: str, snapshot_id: s
         if not fr.is_empty():
             fin_row = fr.row(0, named=True)
 
-    if not fin_row:
-        return StatsResponse(turn_id=turn_id, snapshot_id=snapshot_id, intent=q.intent, status="no_data",
-                             line=f"No completed {yr} season is available at this cutoff.")
-    sources = mdf["match_id"].unique().sort().to_list()
     if metric == "orange_cap":
-        sources = ddf.filter(pl.col("batter") == orange["batter"])["match_id"].unique().sort().to_list()
         line = f"In IPL {yr}, {display_player_name(str(orange['batter']))} led all scorers (Orange Cap leader) with {int(orange['runs'])} runs."
     elif metric == "purple_cap":
-        sources = ddf.filter(pl.col("bowler") == purple["bowler"])["match_id"].unique().sort().to_list()
         line = f"In IPL {yr}, {display_player_name(str(purple['bowler']))} led all wicket-takers (Purple Cap leader) with {int(purple['wkts'])} wickets."
     elif metric == "points_table":
         tbl = _league_points_table(mdf, ddf, playoff_ids)
@@ -1422,8 +1386,8 @@ def _execute_season_summary(session: ReplaySession, turn_id: str, snapshot_id: s
         if top["nr"]:
             extras.append(f"{top['nr']} NR")
         extra_txt = f", {', '.join(extras)}" if extras else ""
-        line = f"In our IPL {yr} reconstruction, {top['team']} topped the league stage with {top['won']} wins{extra_txt} in {top['played']} matches ({top['points']} points, estimated NRR {top['nrr']:+.3f})."
-        return StatsResponse(turn_id=turn_id, snapshot_id=snapshot_id, intent="season_summary", status="ok", line=line, source_match_ids=sorted(set(sources) - playoff_ids), details={"scope": scope, "season": yr, "pointsTable": tbl, "understood": f"IPL {yr} points table"})
+        line = f"In IPL {yr}, {top['team']} topped the league stage with {top['won']} wins{extra_txt} in {top['played']} matches ({top['points']} pts, NRR {top['nrr']:+.3f})."
+        return StatsResponse(turn_id=turn_id, snapshot_id=snapshot_id, intent="season_summary", status="ok", line=line, details={"scope": scope, "season": yr, "pointsTable": tbl, "understood": f"IPL {yr} points table"})
     elif metric == "final_recall" and fin_row is not None:
         return _format_match_recall(session, turn_id, snapshot_id, fin_row, scope)
     else:
@@ -1443,7 +1407,7 @@ def _execute_season_summary(session: ReplaySession, turn_id: str, snapshot_id: s
         intent="season_summary",
         status="ok",
         line=line,
-        source_match_ids=sources,
+        source_match_ids=[int(fin_row["match_id"])] if fin_row else [],
         details={"scope": scope, "season": yr, "orangeLeader": display_player_name(str(orange["batter"])), "orangeRuns": int(orange["runs"]), "purpleLeader": display_player_name(str(purple["bowler"])), "purpleWickets": int(purple["wkts"]), "understood": f"IPL {yr} ({metric})"},
     )
 
@@ -1476,34 +1440,11 @@ def _format_match_recall(session: ReplaySession, turn_id: str, snapshot_id: str,
 
 
 def _execute_partnership_record(session: ReplaySession, turn_id: str, snapshot_id: str, q, scope: str, cutoff: str) -> StatsResponse:
-    if q.metric == "current":
-        visible = session.visible_deliveries()
-        if not visible or visible[-1].is_wicket or session.state().is_innings_complete:
-            return StatsResponse(turn_id=turn_id, snapshot_id=snapshot_id, intent=q.intent,
-                                 status="no_data", line="There is no active partnership yet.")
-        last = visible[-1]
-        pair = {last.batter, last.non_striker}
-        runs = balls = 0
-        for ball in reversed(visible):
-            if ball.is_wicket or {ball.batter, ball.non_striker} != pair:
-                break
-            runs += ball.total_runs
-            balls += int(ball.is_legal)
-        names = " and ".join(display_player_name(p) for p in sorted(pair))
-        return StatsResponse(
-            turn_id=turn_id, snapshot_id=snapshot_id, intent=q.intent, status="ok",
-            line=f"{names} have added {runs} runs off {balls} legal balls, including extras.",
-            source_match_ids=[session.match_id], details={"scope":scope,"runs":runs,"balls":balls},
-        )
     pdf = _scope_filter(_partnerships_df(session.archive), scope, cutoff)
     pref = _prefix(scope)
     if q.team and q.opposition:
         ca, cb = canonical_team_name(q.team), canonical_team_name(q.opposition)
         pdf = pdf.filter(((pl.col("bat_team_canon") == ca) & (pl.col("bowl_team_canon") == cb)) | ((pl.col("bat_team_canon") == cb) & (pl.col("bowl_team_canon") == ca)))
-    elif q.team:
-        pdf = pdf.filter(pl.col("bat_team_canon") == canonical_team_name(q.team))
-    if q.season:
-        pdf = pdf.filter(pl.col("season_year") == q.season)
     if pdf.is_empty():
         return StatsResponse(turn_id=turn_id, snapshot_id=snapshot_id, intent="partnership_record", status="no_data", line=f"{pref}no partnership data found for that filter.")
 
@@ -1517,7 +1458,6 @@ def _execute_partnership_record(session: ReplaySession, turn_id: str, snapshot_i
             intent="partnership_record",
             status="ok",
             line=f"{pref}{n1} and {n2} have scored the most IPL runs together: {int(b['runs'])} runs across {int(b['stands'])} partnerships.",
-            source_match_ids=pdf.filter((pl.col("p1") == b["p1"]) & (pl.col("p2") == b["p2"]))["match_id"].unique().sort().to_list(),
             details={"scope": scope, "leaders": [{"pair": f"{display_player_name(str(r['p1']))} & {display_player_name(str(r['p2']))}", "runs": int(r["runs"])} for r in grp.iter_rows(named=True)], "understood": "Top IPL partnership pair"},
         )
 
@@ -1527,9 +1467,6 @@ def _execute_partnership_record(session: ReplaySession, turn_id: str, snapshot_i
         lbl = "opening" if wicket_no == 1 else f"wicket {wicket_no}"
     else:
         lbl = "IPL"
-    if pdf.is_empty():
-        return StatsResponse(turn_id=turn_id, snapshot_id=snapshot_id, intent=q.intent, status="no_data",
-                             line="No stands for that wicket in the selected matches.")
     b = pdf.sort(["runs", "balls"], descending=[True, False]).row(0, named=True)
     n1, n2 = display_player_name(str(b["p1"])), display_player_name(str(b["p2"]))
     star = "" if int(b["ended_in_wicket"]) else "*"
@@ -1571,12 +1508,7 @@ def dispatch_extended_intent(session: ReplaySession, turn_id: str, snapshot_id: 
     if intent == "pressure_stat":
         return _execute_pressure_stat(session, turn_id, snapshot_id, q, scope, cutoff_date)
     if intent == "ipl_record":
-        try:
-            return _execute_ipl_record(session, turn_id, snapshot_id, q, scope, cutoff_date)
-        except pl.exceptions.OutOfBoundsError:
-            # Early replays can have no qualifying innings for a record.
-            return StatsResponse(turn_id=turn_id, snapshot_id=snapshot_id, intent=intent,
-                                 status="no_data", line="No qualifying record at this cutoff.")
+        return _execute_ipl_record(session, turn_id, snapshot_id, q, scope, cutoff_date)
     if intent == "team_record":
         return _execute_team_record(session, turn_id, snapshot_id, q, scope, cutoff_date)
     if intent == "venue_profile":

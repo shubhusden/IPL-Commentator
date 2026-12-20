@@ -202,22 +202,6 @@ _METRIC_PATTERNS: list[tuple[str, Discipline | None, str]] = [
 
 def _clean_text(raw: str) -> str:
     text = raw.replace("’", "'").replace("—", " ").replace("–", " ")
-    # Normalize common Web Speech API spaced IPL acronyms & team spelling variants.
-    for pat, repl in (
-        (r"\bl\s+s\s+g\b", "LSG"),
-        (r"\bm\s+i\b", "MI"),
-        (r"\bc\s+s\s+k\b", "CSK"),
-        (r"\bk\s+k\s+r\b", "KKR"),
-        (r"\br\s+c\s+b\b", "RCB"),
-        (r"\bs\s+r\s+h\b", "SRH"),
-        (r"\bd\s+c\b", "DC"),
-        (r"\bg\s+t\b", "GT"),
-        (r"\br\s+r\b", "RR"),
-        (r"\bp\s+b\s+k\s+s\b", "PBKS"),
-        (r"\bsupergiants?\b", "Super Giants"),
-        (r"\bknightriders\b", "Knight Riders"),
-    ):
-        text = re.sub(pat, repl, text, flags=re.I)
     text = re.sub(r"\s+", " ", text).strip()
     return text.rstrip("?.!").strip()
 
@@ -626,9 +610,6 @@ def parse_question(
             False,
         )
 
-    if re.fullmatch(r"(?:this )?(?:matchup|match up|talking point|give me a fact|insight)", low):
-        return StructuredQuery(intent="matchup_context", scope="replay"), False
-
     # 5. Closing line / prior finish / chase history / last six
     if re.search(r"\b(?:closing line|wrap up|close it out|recap)\b", low):
         return StructuredQuery(intent="closing_line", scope="replay"), False
@@ -957,24 +938,7 @@ def parse_question(
         if target_intent == "match_player":
             eff_metric = metric or "summary"
         else:
-            # Multi-metric / general "performed" questions return a full summary (runs, balls, avg, SR, etc.)
-            # instead of dropping requested stats like batting average!
-            is_compound_bat = bool(
-                re.search(
-                    r"\b(?:average and strike rate|strike rate and average|runs and (?:strike rate|average)|"
-                    r"historically performed|overall performance|performed against|perform against)\b",
-                    low,
-                )
-            )
-            is_compound_bowl = bool(
-                re.search(r"\b(?:wickets and economy|economy and wickets|bowling average and economy)\b", low)
-            )
-            if eff_disc == "bowling" and is_compound_bowl:
-                eff_metric = "summary"
-            elif eff_disc != "bowling" and is_compound_bat:
-                eff_metric = "summary"
-            else:
-                eff_metric = metric or ("wickets" if eff_disc == "bowling" else "runs")
+            eff_metric = metric or ("wickets" if eff_disc == "bowling" else "runs")
 
         # Keep "total" or bare "runs" explicitly as runs (never summary) for historical queries.
         if target_intent == "player_statistics" and metric == "summary" and eff_disc == "batting" and "score" in low and "scores" not in low:
@@ -1264,8 +1228,6 @@ def _parse_extended_intelligence(
 
     # 8. Partnership records (Section 7)
     if re.search(r"\bpartnership\b|\bscored the most runs together\b", low):
-        if re.search(r"\b(?:this|their|current|present|our|the) partnership\b", low) or low == "partnership":
-            return StructuredQuery(intent="partnership_record", scope="current_match", metric="current")
         if re.search(r"\bmost runs together\b|\bhighest pair\b", low):
             return StructuredQuery(intent="partnership_record", aggregation="most_runs_pair", scope=scope_hist)
         wk_map = {
@@ -1281,7 +1243,6 @@ def _parse_extended_intelligence(
         return StructuredQuery(
             intent="partnership_record",
             metric="wicket_stand" if wk_no else "highest",
-            season=season,
             innings=wk_no,
             team=teams[0] if len(teams) >= 1 else None,
             opposition=teams[1] if len(teams) >= 2 else None,
@@ -1289,17 +1250,13 @@ def _parse_extended_intelligence(
         )
 
     # 9. Fielding stats (Section 1C)
-    if re.search(r"\b(?:catch(?:es)?|stumpings?|run[- ]outs?|fielding)\b", low):
+    if re.search(r"\b(?:catches|stumpings|run[- ]outs?|fielding)\b", low):
         metric = "stumpings" if "stumping" in low else ("run_outs" if "run out" in low or "run-out" in low else "catches")
         if re.search(r"\b(?:most|who has the most|record|leader)\b", low) and "how many" not in low:
             return StructuredQuery(intent="fielding_stats", metric=metric, scope=scope_hist)
-        field_text = _CURRENT_MATCH_RE.sub("", work.lower())
-        opposition, field_text = _extract_opposition(field_text)
-        pf = _clean_player_frag(re.sub(r"\b(?:in|fielding|catch|stumping|by|for)\b", " ", field_text))
+        pf = _clean_player_frag(work)
         if pf:
-            return StructuredQuery(intent="fielding_stats", player=pf, metric=metric, scope=eff_scope,
-                                   season=season, venue=venue, city=city, phase=phase, opposition=opposition)
-        return StructuredQuery(intent="clarify", scope=eff_scope)
+            return StructuredQuery(intent="fielding_stats", player=pf, metric=metric, scope=scope_hist)
 
     # 10. Venue deep intelligence (Section 4)
     if (venue or city) and not teams:

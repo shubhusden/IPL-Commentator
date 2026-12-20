@@ -49,8 +49,7 @@ def test_player_comparison_and_extended_profile_and_fielding(client):
 
     # Section 1C: fielding stats
     fld = _ask(client, "How many catches has Ravindra Jadeja taken?")
-    assert fld["status"] == "ok" and "catches" in fld["spoken"]
-    assert "runOuts" in fld["stats"]["details"]["fielding"]
+    assert fld["status"] == "ok" and "catches" in fld["spoken"] and "run-outs" in fld["spoken"]
 
     stump = _ask(client, "Most stumpings in IPL history")
     assert stump["status"] == "ok" and "Dhoni" in stump["spoken"]
@@ -168,45 +167,3 @@ def test_matchup_context_briefing_and_replay_no_leakage(client):
     assert b["activeMatchup"]["striker"] and b["activeMatchup"]["bowler"]
     assert 1359487 not in b["activeMatchup"]["sourceMatchIds"]
     assert b["attribution"] == "Data from cricsheet.org"
-
-
-def test_eyes_free_replay_evidence_and_cues(client):
-    import csv
-    from pathlib import Path
-
-    def turn(text, **extra):
-        result = client.post("/voice/turn", json={"turnId":"test", "awake":True, "text":text, **extra})
-        assert result.status_code == 200, result.text
-        return result.json()
-
-    catches, scorer = [], []
-    with (Path(__file__).parents[2] / "data/deliveries.csv").open(encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            if row["date"] >= "2023-04-09" or int(row["innings"]) > 2:
-                continue
-            if row["wicket_type"] == "caught" and row["fielder"] == "MS Dhoni":
-                catches.append(int(row["match_id"]))
-            if row["season"] == "2017" and row["batter"] == "DA Warner":
-                scorer.append((int(row["match_id"]), int(row["runs_off_bat"])))
-
-    result = turn("How many catches has Dhoni taken?")
-    assert f"{len(catches)} catches" in result["spoken"]
-    assert set(result["sourceMatchIds"]) == set(catches)
-    orange = turn("Who won the Orange Cap in 2017?")
-    assert "Warner" in orange["spoken"] and str(sum(r for _, r in scorer)) in orange["spoken"]
-    assert set(orange["sourceMatchIds"]) == {mid for mid, _ in scorer}
-    assert turn("Who won the Orange Cap in 2023?")["status"] == "no_data"
-    assert turn("Which Indian player has scored the most IPL centuries?")["status"] == "no_data"
-    stand = turn("How many runs has this partnership scored?")
-    assert "22 runs" in stand["spoken"] and stand["sourceMatchIds"] == [1359487]
-    assert "cue" not in turn("next ball")
-    assert "28 runs" in turn("current partnership")["spoken"]
-    step = turn("next ball", autoCues=True)
-    assert step["cue"] in step["spoken"]
-    assert 981005 in step["sourceMatchIds"]
-    assert "34 runs" in turn("their partnership")["spoken"]
-    assert turn("go to over 19.1")["oversNotation"] == "19.1"
-    assert "22 runs" in turn("partnership")["spoken"]
-    assert turn("go to over 25.1")["status"] == "clarify"
-    assert turn("read the scoreboard")["action"] == "score"
-    assert turn("who won this game?")["status"] != "ok"

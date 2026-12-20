@@ -506,17 +506,10 @@ function isWinnerQuestion(input) {
 }
 function setMode(next) {
   mode = next === "archive" ? "archive" : "replay";
-  for (const [rId, aId] of [["mode-replay", "mode-archive"], ["vikram-mode-replay", "vikram-mode-archive"]]) {
-    const rb = $(rId), ab = $(aId);
-    if (rb) {
-      rb.classList.toggle("active", mode === "replay");
-      rb.setAttribute("aria-pressed", String(mode === "replay"));
-    }
-    if (ab) {
-      ab.classList.toggle("active", mode === "archive");
-      ab.setAttribute("aria-pressed", String(mode === "archive"));
-    }
-  }
+  $("mode-replay").classList.toggle("active", mode === "replay");
+  $("mode-replay").setAttribute("aria-pressed", String(mode === "replay"));
+  $("mode-archive").classList.toggle("active", mode === "archive");
+  $("mode-archive").setAttribute("aria-pressed", String(mode === "archive"));
   toast(mode === "archive" ? "Archive mode · full IPL dataset through May 2026" : "Replay mode · strictly before this match date");
 }
 function show(response,label) {
@@ -628,7 +621,7 @@ async function showDeskCurrent(pushHash=true) {
 async function handleVoiceAction(action, result) {
   if(!action) return;
   if(action.type === "navigate"){
-    if(action.view === "voice") setPage("vikram");
+    if(action.view === "voice") setPage("voice");
     else if(action.view === "search"){ setPage("search"); await ensureCatalog(); $("match-search-input").focus(); }
     else {
       await showDeskCurrent(true);
@@ -682,7 +675,6 @@ function trialHistory(trials) {
   modal("Voice trials","<p>Press F as you hear the key fact. Times start at mic release. Check accuracy against sources separately. These trials clear on reload.</p>"+(rows.join("")||"<p>No trials yet.</p>"));
 }
 const voice=bindVoice({
-  vikramControls: () => currentPage === "vikram" ? vikram : null,
   begin:startTurn,
   lookup:voiceLookup,
   isWinnerQuestion,
@@ -765,14 +757,16 @@ function examples() {
 }
 
 // ── WIRE EVENTS ──────────────────────────────────────────────────────────────
-$("brand-home").onclick = () => setPage("vikram");
+$("brand-home").onclick = () => setPage("voice");
+if($("nav-voice")) $("nav-voice").onclick = () => setPage("voice");
+if($("btn-open-desk")) $("btn-open-desk").onclick = () => showDeskCurrent(true);
 $("nav-back").onclick = async () => {
   if(currentPage === "desk"){
     setPage("search");
     await ensureCatalog();
     $("match-search-input").focus();
   } else {
-    setPage("vikram");
+    setPage("voice");
   }
 };
 $("btn-proceed").onclick = async () => {
@@ -890,9 +884,7 @@ window.addEventListener("popstate", () => {
 const vikram = bindVikram({
   deskFetch,
   getMode: () => mode,
-  setMode,
   onDeskSync: data => {
-    if (data.mode && data.mode !== mode) setMode(data.mode);
     current = data.desk;
     if(data.matchChanged || data.activeMatchId !== teamHistory?.matchId){
       teamHistory = null;
@@ -908,8 +900,6 @@ const vikram = bindVikram({
   },
 });
 
-$("vikram-mode-replay").onclick = () => setMode("replay");
-$("vikram-mode-archive").onclick = () => setMode("archive");
 $("nav-voice").onclick = () => setPage("vikram");
 $("btn-open-desk").onclick = async () => {
   vikram.pauseForVisualDesk();

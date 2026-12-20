@@ -28,10 +28,10 @@
 Instead of patching a mic button onto a dashboard, the twist reshaped the product design from the ground up:
 
 1. **Voice-first default route (`#vikram`):** Opening `/` lands straight on **Vikram**, not a scoreboard or search table. The 3-page visual desk lives behind **`Open visual desk (optional)`** for post-broadcast checks or accessibility.
-2. **Eyes-free wake, navigation & replay loop:** Use a headset in desktop Chrome, press **Space** (or tap the orb / **Enable Mic**), and say **`"Hello Vikram"`** → *"Hi there! Which match should I take you to?"* → **`"Take me to GT versus KKR 2023"`** (or `"CSK vs KKR 2018"`) → Vikram reads matching dates/cities with zero spoilers → pick a date → opens the chase at the **last two overs**. Step through with **`"Go to over 19 point 1"`**, **`"next ball"`**, **`"previous ball"`**, **`"this partnership"`**, **`"matchup"`**, **`"auto cues on/off"`**, **`"score"`**, **`"repeat"`**, **`"sources"`**, **`"switch to archive"`**, **`"back to replay"`**, **`"stop"`** (or **Escape**), **`"go to sleep"`**, or **`"microphone off"`** (or **Space** to release the mic).
-3. **Audio feedback & echo safety:** Web Audio earcons confirm wake/step events without needing to look at the screen. Recognition pauses automatically while Vikram speaks to avoid self-triggering, resumes afterward, accepts fuzzy wake words (`vicram`/`bikram`/`wikram`), and handles spaced spoken acronyms (`"L S G"`, `"M I"`, `"C S K"`).
-4. **Zero-key resilience + opt-in cloud STT:** Works out of the box in **Google Chrome** and **Microsoft Edge** via Web Speech API (`SpeechRecognition` + `speechSynthesis`, `en-IN` preference) with a live RMS mic meter and a start watchdog (**Space** retries if recognition fails). When `ELEVENLABS_API_KEY` is configured in `.env`, press **F8** to opt into **ElevenLabs Scribe STT** (`POST /speech/transcribe`) and hear **ElevenLabs Flash v2.5 PCM TTS** (`POST /speech/audio`).
-5. **Two explicit spoken modes:** **Replay mode** enforces strict `date < match.date` with zero future leakage (and tells you aloud if you ask `"in IPL history"` inside a replay). **Full Archive mode** unlocks all `2008–2026` totals via voice (`"switch to archive"`) or the toggle pill.
+2. **Eyes-free wake, navigation & replay loop:** Click **Enable Mic** (or tap the **orb** to wake in one tap), allow microphone permission, and say **`"Hello Vikram"`** → *"Hi there! Which match should I take you to?"* → **`"Take me to CSK vs KKR 2018"`** → Vikram reads back matching dates/cities with zero spoilers → **`"April 10th"`** → opens the chase at the **last two overs** and reads the live equation, striker, and bowler. Step through with **`"next ball"`**, **`"previous ball"`**, **`"score"`**, **`"repeat"`**, **`"sources"`**, **`"stop"`**, or **`"sleep"`**.
+3. **Audio feedback & echo safety:** Web Audio earcons confirm wake/step events without needing to look at the screen. Recognition pauses automatically while Vikram speaks to avoid self-triggering, resumes afterward, and accepts fuzzy wake words (`vicram`/`bikram`/`wikram`).
+4. **Zero-key resilience + transparent diagnostics:** Works out of the box in **Google Chrome** and **Microsoft Edge** via Web Speech API (`SpeechRecognition` + `speechSynthesis`, `en-IN` preference) with a live RMS mic meter and a 3.5-second start watchdog that stops silent loops in embedded webviews. When `ELEVENLABS_API_KEY` is configured in `.env`, Vikram automatically switches to **ElevenLabs Scribe STT** (`POST /speech/transcribe`) and **ElevenLabs Flash v2.5 PCM TTS** (`POST /speech/audio`).
+5. **Two explicit modes:** **Replay mode** (default) enforces strict `date < match.date` with zero future leakage. **Archive mode** (on the optional visual desk or API `mode="archive"`) unlocks all `2008–2026` totals.
 
 ---
 
@@ -39,7 +39,7 @@ Instead of patching a mic button onto a dashboard, the twist reshaped the produc
 
 - **16-category Cricsheet IPL intelligence (`stats/intelligence.py`):**
   - **Extended batting, bowling & fielding:** runs, average, SR, HS, 30+/50+/100+, ducks, not-outs, boundary %, dot %, maidens, 4-fers, 5-fers, best figures, catches (incl. caught & bowled), stumpings, run-outs, debut/teams/seasons.
-  - **Player comparisons & compound summaries:** `"Who has the better IPL strike rate, AB de Villiers or Glenn Maxwell?"`, `"How has Rohit Sharma historically performed against Lucknow Super Giants, and what's his batting average and strike rate against them?"`
+  - **Player comparisons & records:** `"Who has the better IPL strike rate, AB de Villiers or Glenn Maxwell?"`, `"How many catches has Ravindra Jadeja taken?"`
   - **Batter vs bowler matchups & sequences:** runs/balls/SR/dismissals/phase splits, nemesis bowler (`"Which bowler has dismissed Dhoni the most?"`), top batter vs bowler, and consecutive-sixes streak checks (`"Has Virat Kohli ever hit three consecutive sixes against Bumrah?"`).
   - **Franchise records & cross-match H2H:** W/L/T/NR, win %, titles, runner-ups, playoffs, 200+/250+ totals, canonical franchise renames (`RCB`, `DC`, `PBKS`, `RPS`), head-to-head leaders, most runs/wickets/sixes, best bowling, highest total/chase (e.g. `LSG vs MI`, `CSK vs KKR`, `CSK vs MI`).
   - **Venue deep profiles:** average 1st-innings & powerplay scores, 200+ chases won, bat-first vs chase win %, toss advantage, top batters/bowlers at each canonical venue.
@@ -88,12 +88,11 @@ speech/
   service.py                # Server-side ElevenLabs calls (signed URL, greet, TTS, Scribe STT)
 web/
   index.html                # Vikram voice-first default stage + optional 3-page visual desk
-  vikram.js                 # Hands-free wake loop, Space/Esc/F8 controls, meter & Scribe/TTS
+  vikram.js                 # Hands-free wake loop, mic meter, watchdog & Scribe/TTS fallback
   voice.js                  # Optional visual desk ElevenAgents client & X-Replay-State fetch
   desk.js                   # Optional 3-page desk router, scoreboard, search & team history
   desk.css                  # Responsive dark stadium theme (desktop & mobile)
   capture.js                # 16 kHz PCM AudioWorklet for optional ElevenAgents capture
-  tests/vikram.test.mjs     # Simulated voice-control & interruption tests (node --test)
 docs/                       # Plan, contract, replay script, handoff logs & screenshots
 data/                       # Local-only, gitignored (matches.csv, deliveries.csv, match_players.csv)
 ```
@@ -144,8 +143,7 @@ Click **Enable Mic** (or tap the **orb** to wake in one click), allow microphone
 3. `"Take me to the game played on April 10th"` → opens `#1136565` at `18.0` (`176/4`, need `27` off `12`).
 4. `"What's the strike rate Dhoni has against KKR prior to this match?"` → **`136.3`** (`387` off `284`, `17` matches; `#1136565` excluded).
 5. `"Any interesting statistics about this matchup?"` → live striker-vs-bowler briefing.
-6. `"Switch to archive"` → unlocks `2008–2026` overall totals (try `"What's the overall head-to-head record between Lucknow Super Giants and Mumbai Indians in IPL history?"`, `"Who has scored the most runs in LSG vs MI encounters?"`, or `"Tell me about the 2016 IPL final"`).
-7. `"Next ball"` / `"Previous ball"` / `"Sources"` / `"Repeat"` / `"Stop"` / `"Sleep"`.
+6. `"Next ball"` / `"Previous ball"` / `"Sources"` / `"Repeat"` / `"Stop"` / `"Sleep"`.
 
 *(You can also type any command into the fallback input box directly below the orb.)*
 
@@ -153,10 +151,9 @@ Click **Enable Mic** (or tap the **orb** to wake in one click), allow microphone
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
-node --test web/tests/vikram.test.mjs
 ```
 
-Runs the Python replay/API/100-question raw-CSV eval/Vikram/intelligence suite plus simulated eyes-free voice control checks.
+Expected: `39 passed` (covers replay/API contracts, anti-leakage, 100-question raw-CSV evaluation suite, Vikram wake/navigation, and all 16 intelligence categories).
 
 ---
 
