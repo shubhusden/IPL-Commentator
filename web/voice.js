@@ -4,8 +4,22 @@ const silence = btoa("\0".repeat(3200));
 const intents = new Set(["head_to_head","recent","venue","batter","bowler","chase_history",
   "situation","prior_finish","closing_line","repeat","cue","refuse_future","clarify"]);
 
+// Strip old private links without saving or forwarding their fragment.
+if(location.hash.startsWith("#judge=")) history.replaceState(null,"",location.pathname);
+let replayState = "";
+export async function deskFetch(path, options={}) {
+  const headers = new Headers(options.headers);
+  if(replayState && (path.startsWith("/replay/") || ["/stats/query","/speech/lookup","/speech/audio"].includes(path))){
+    headers.set("X-Replay-State",replayState);
+  }
+  const response = await fetch(path,{...options,headers,redirect:"error"});
+  const next = response.headers.get("X-Replay-State");
+  if(response.ok && next && !options.signal?.aborted) replayState = next;
+  return response;
+}
+
 async function post(path, body, signal) {
-  const response = await fetch("/speech/"+path,{method:"POST",signal,cache:"no-store",
+  const response = await deskFetch("/speech/"+path,{method:"POST",signal,cache:"no-store",
     headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   if(!response.ok){
     const reason = await response.json().catch(()=>({}));
@@ -14,8 +28,8 @@ async function post(path, body, signal) {
   return response;
 }
 
-export function bindVoice({begin,lookup,showTrials,icon}) {
-  let active, muted=false, held=false;
+export function bindVoice({begin,lookup,isWinnerQuestion,showTrials,icon}) {
+  let active, muted=false, held=false, configured;
   const trials=[];
   const status = message => $("voice-state").textContent=message;
   const alive = t => active===t && !t.abort.signal.aborted;
@@ -77,13 +91,16 @@ export function bindVoice({begin,lookup,showTrials,icon}) {
     Object.assign(t.log,{line:result.line,sources:result.sourceMatchIds,status:result.status});
     if(muted) return finish(t,"Muted · Answer on screen","muted");
     status("Preparing audio…");
-    const res=await post("audio",{ticket:result.ticket,snapshotId:result.snapshotId},t.abort.signal);
+    arm(t,10000,"Audio timed out. Read the verified line.");
+    const res=await post("audio",{ticket:result.ticket,snapshotId:result.snapshotId,voice:$("speaker").value},t.abort.signal);
     const reader=res.body.getReader();
     let next=0,odd=null;
     // Network chunks can split a 16-bit PCM sample. Keep its low byte for the next read.
     while(alive(t)){
       const {done,value}=await reader.read();
       if(done||!alive(t)) break;
+      // Time out a stalled stream, never an answer that is still arriving.
+      arm(t,10000,"Audio interrupted. Read the verified line.");
       const bytes=odd===null?value:new Uint8Array([odd,...value]);
       odd=bytes.length%2?bytes.at(-1):null;
       const count=Math.floor(bytes.length/2);
@@ -143,14 +160,19 @@ export function bindVoice({begin,lookup,showTrials,icon}) {
       const format=data.conversation_initiation_metadata_event?.user_input_audio_format;
       if(format && format!=="pcm_16000") throw new Error("Voice input must use 16 kHz PCM.");
       t.ready=true;
+      if(t.released) arm(t,10000,"No voice response. Try again or use text.");
       t.queue.splice(0).forEach(chunk=>send(t,chunk));
     }
     if(data.type==="user_transcript"){
       t.log.transcript=data.user_transcription_event?.user_transcript || "";
       $("heard").textContent=t.log.transcript;
+      if(isWinnerQuestion(t.log.transcript)){
+        t.tool={intent:"chase_winners"};
+        answer(t).catch(e=>fail(t,e));
+      }
     }
     if(data.type==="client_error") throw new Error("Voice session failed. Try text.");
-    if(data.type!=="client_tool_call") return;
+    if(data.type!=="client_tool_call" || t.tool?.intent==="chase_winners") return;
     const call=data.client_tool_call;
     if(call?.tool_name!=="third_mic" || !intents.has(call.parameters?.intent)){
       throw new Error("Unsupported voice request. Try another question.");
@@ -191,8 +213,7 @@ export function bindVoice({begin,lookup,showTrials,icon}) {
       t.ctx=new AudioContext({sampleRate:16000});
       await t.ctx.resume();
       if(!alive(t)) return;
-      const check=await fetch("/speech/status",{cache:"no-store",signal:t.abort.signal});
-      if(!(await check.json()).configured) throw new Error("Voice setup needed · Use text");
+      if(configured===false) throw new Error("Voice setup needed · Use text");
       await t.ctx.audioWorklet.addModule("/capture.js");
       if(!alive(t)) return;
       t.stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
@@ -211,6 +232,7 @@ export function bindVoice({begin,lookup,showTrials,icon}) {
     }catch(e){fail(t,e)}
   }
   $("talk").onclick=start;
+  $("speaker").onchange=cancel;
   $("mute").onclick=()=>{
     muted=!muted;
     if(muted && active?.released) cancel();
@@ -241,8 +263,10 @@ export function bindVoice({begin,lookup,showTrials,icon}) {
   window.addEventListener("pagehide",leave);
   window.addEventListener("blur",()=>{if(active?.node) leave()});
   document.addEventListener("visibilitychange",()=>{if(document.hidden) leave()});
-  fetch("/speech/status",{cache:"no-store"}).then(r=>r.json()).then(data=>{
-    if(!active)status(data.configured?"Hold Space or tap Talk · ElevenLabs":"Voice setup needed · Text ready");
+  deskFetch("/speech/status",{cache:"no-store"}).then(r=>r.json()).then(data=>{
+    configured=data.configured;
+    $("access-mode").textContent=data.configured?"Voice and text ready":"Text replay";
+    if(!active) status(data.configured?"Hold Space or tap Talk · ElevenLabs":"Voice setup needed · Text ready");
   }).catch(()=>{if(!active)status("Voice unavailable · Try text")});
   return {cancel};
 }

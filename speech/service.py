@@ -4,7 +4,9 @@ import os
 import secrets
 import threading
 import time
+from collections import deque
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -20,17 +22,40 @@ NO_STORE = {"Cache-Control": "no-store"}
 
 class Playback(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    voice: Literal["vidhita", "vikram"] = "vidhita"
     ticket: str = Field(min_length=16, max_length=100)
     snapshotId: str = Field(min_length=1, max_length=128)
 
 
-def local_only(request: Request):
-    # Only this desk can initiate a paid request, even across localhost ports.
+# Limit paid requests on each hosted worker. Account limits still apply across workers.
+_usage = {}
+_usage_lock = threading.Lock()
+
+
+def require_desk(request: Request):
+    hosted = bool(os.getenv("VERCEL"))
     host = request.headers.get("host", "")
-    if (request.url.hostname not in {"localhost", "127.0.0.1", "::1"}
-            or request.headers.get("origin") != f"{request.url.scheme}://{host}"
+    scheme = "https" if hosted else request.url.scheme
+    if ((not hosted and request.url.hostname not in {"localhost", "127.0.0.1", "::1"})
+            or request.headers.get("origin") != f"{scheme}://{host}"
             or request.headers.get("sec-fetch-site", "same-origin") != "same-origin"):
-        raise HTTPException(403, "Use the local replay desk.")
+        raise HTTPException(403, "Use voice from the replay desk.")
+
+    if hosted and request.url.path in {"/speech/session", "/speech/audio"}:
+        # Vercel sets this header at the edge. Retain only recent request times in memory.
+        address = request.headers.get("x-vercel-forwarded-for") or request.client.host
+        key = (address, request.url.path)
+        now = time.monotonic()
+        with _usage_lock:
+            for entry, times in list(_usage.items()):
+                if times[-1] <= now - 60:
+                    del _usage[entry]
+            recent = _usage.setdefault(key, deque())
+            while recent and recent[0] <= now - 60:
+                recent.popleft()
+            if len(recent) >= 15:
+                raise HTTPException(429, "Voice is busy. Try again in a minute or use text.")
+            recent.append(now)
 
 
 def config():
@@ -88,7 +113,7 @@ class Speech:
             self.pending = None
             if result["status"] in {"ok", "no_data", "clarify", "error"}:
                 ticket = secrets.token_urlsafe(24)
-                self.pending = ticket, result["snapshotId"], time.monotonic() + 12, result["line"]
+                self.pending = ticket, result["snapshotId"], time.time() + 12, result["line"]
                 result["ticket"] = ticket
         return result
 
@@ -98,9 +123,14 @@ class Speech:
                 raise HTTPException(409, "Discarded an old answer.")
             _, snapshot, expiry, line = self.pending
             self.pending = None
-        if time.monotonic() > expiry or not self.is_current(snapshot):
+        if time.time() > expiry or not self.is_current(snapshot):
             raise HTTPException(409, "Replay moved.")
         key, _, voice = config()
+        if payload.voice == "vikram":
+            voice = (os.getenv("ELEVENLABS_VIKRAM_ID") or
+                     dotenv_values(ENV_PATH, interpolate=False).get("ELEVENLABS_VIKRAM_ID") or "").strip()
+            if not voice:
+                raise HTTPException(503, "Vikram is unavailable. Choose Vidhita.")
         audio = self._send("POST", f"/v1/text-to-speech/{voice}/stream", key, stream=True,
                            params={"output_format": "pcm_24000"},
                            json={"text": line, "model_id": "eleven_flash_v2_5",

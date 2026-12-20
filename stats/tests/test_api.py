@@ -366,3 +366,102 @@ def test_voice_cannot_supply_a_result_or_future_data(client, voice_desk):
     assert refusal["status"] == "clarify" and refusal["sourceMatchIds"] == []
     assert "earlier matches" in refusal["line"] and "wins" not in refusal
     assert not calls
+
+
+def test_team_history_and_open_last_two_overs(client):
+    # GT vs KKR (1359487, 2023-04-09) -> 1 prior meeting (1304081, GT won)
+    h1 = client.get("/matches/1359487/team-history")
+    assert h1.status_code == 200
+    b1 = h1.json()
+    assert b1["played"] == 1
+    assert b1["cutoffDate"] == "2023-04-09"
+    assert [m["matchId"] for m in b1["meetings"]] == [1304081]
+    assert all(m["date"] < "2023-04-09" for m in b1["meetings"])
+
+    # MI vs CSK 2019 final (1181768) -> 27 prior meetings (MI 16, CSK 11)
+    h2 = client.get("/matches/1181768/team-history").json()
+    assert h2["played"] == 27
+    assert {h2["team1"]["code"]: h2["team1"]["wins"], h2["team2"]["code"]: h2["team2"]["wins"]} == {"MI": 16, "CSK": 11}
+    assert all(m["date"] < "2019-05-12" and m["matchId"] != 1181768 for m in h2["meetings"])
+    assert all(m["result"] != "won by 1 wickets" for m in h2["meetings"])
+
+    # GT vs RCB 2026 final (1535465) unites Royal Challengers Bangalore & Bengaluru
+    h3 = client.get("/matches/1535465/team-history").json()
+    assert h3["played"] == 9
+    assert "Royal Challengers Bangalore" in h3["includesRenamed"]
+
+    # Unknown match ID -> 404
+    assert client.get("/matches/99999999/team-history").status_code == 404
+
+    # openLastTwoOvers opens featured matches at demo points & other matches 2 overs from end without total_deliveries
+    l1 = client.post("/replay/load", json={"matchId": 1359487, "openLastTwoOvers": True}).json()
+    assert l1["replay"]["overs_notation"] == "19.1"
+    assert "total_deliveries" not in l1["replay"]
+
+    l2 = client.post("/replay/load", json={"matchId": 1304086, "openLastTwoOvers": True}).json()
+    assert l2["replay"]["overs_notation"] == "19.0"
+
+    l3 = client.post("/replay/load", json={"matchId": 1181768, "openLastTwoOvers": True}).json()
+    assert l3["replay"]["overs_notation"] == "18.0"
+    assert l3["replay"]["is_innings_complete"] is False
+    assert l3["replay"]["outcome"] is None
+
+
+def test_who_did_it_lists_only_winners_from_this_comparison(client):
+    def ask(intent, snapshot):
+        return client.post("/stats/query", json={
+            "turnId": "follow", "intent": intent, "snapshotId": snapshot,
+        }).json()
+
+    view = client.post("/replay/load", json={"matchId": 980917, "notation": "19.5"}).json()
+    snapshot = view["replay"]["snapshot_id"]
+    assert ask("chase_winners", snapshot)["status"] == "clarify"
+    comparison = ask("chase_history", snapshot)
+    assert (comparison["wins"], comparison["sampleSize"]) == (8, 9)
+    result = ask("chase_winners", snapshot)
+    assert result["sourceMatchIds"] == [336009, 336040, 392207, 392228, 392231, 501218, 548366, 829727]
+    assert result["evidence"] == [row for row in comparison["evidence"] if row["chase_won"]]
+    assert all(row["date"] < view["replay"]["date"] for row in result["evidence"])
+    assert "Rajasthan twice" in result["line"] and "Punjab twice" in result["line"]
+    moved = client.post("/replay/step", json={"delta": -1}).json()["replay"]
+    assert ask("chase_winners", snapshot)["status"] == "stale"
+    assert ask("chase_winners", moved["snapshot_id"])["status"] == "clarify"
+
+
+def test_hosted_desks_isolate_replays_and_protect_playback(monkeypatch, voice_desk):
+    _, _, calls = voice_desk
+    monkeypatch.setenv("THIRD_MIC_SESSION_SECRET", "test-session-secret")
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("ELEVENLABS_VIKRAM_ID", "alternate")
+    headers = {"origin": "https://desk.example"}
+    token = "X-Replay-State"
+    with TestClient(create_app(), base_url="https://desk.example") as tc:
+        assert tc.get("/speech/status").json()["configured"]
+        assert tc.post("/speech/session").status_code == 403
+        assert tc.post("/speech/session", headers=headers).status_code == 200
+        calls.clear()
+        assert tc.post("/speech/session", headers=dict(headers, origin="https://elsewhere.example")).status_code == 403
+        a = tc.post("/replay/load", json={"matchId": 980917, "notation": "19.5"})
+        b = tc.post("/replay/load", json={"matchId": 1359487, "notation": "19.1"})
+        assert tc.get("/replay/state", headers={token: "tampered"}).status_code == 409
+        req = {"turnId": "question", "snapshotId": a.json()["replay"]["snapshot_id"], "intent": "chase_history"}
+        assert tc.post("/stats/query", headers={token: b.headers[token]}, json=req).json()["status"] == "stale"
+        history = tc.post("/stats/query", headers={token: a.headers[token]}, json=req)
+        assert history.json()["wins"] == 8
+        headers[token] = history.headers[token]
+        lookup = tc.post("/speech/lookup", headers=headers, json=dict(req, intent="chase_winners"))
+        assert "Punjab twice" in lookup.json()["line"]
+        audio = {"snapshotId": req["snapshotId"], "ticket": lookup.json()["ticket"], "voice": "vikram"}
+        assert tc.post("/speech/audio", headers=headers, json=audio).status_code == 409
+        headers[token] = lookup.headers[token]
+        assert tc.post("/speech/audio", headers=headers, json=dict(audio, voice="another")).status_code == 422
+        played = tc.post("/speech/audio", headers=headers, json=audio)
+        assert played.status_code == 200
+        assert calls[0][1] == "/v1/text-to-speech/alternate/stream"
+        assert calls[0][2]["json"]["text"] == lookup.json()["line"]
+        headers[token] = played.headers[token]
+        assert tc.post("/speech/audio", headers=headers, json=audio).status_code == 409
+        assert len(calls) == 1
+        for _ in range(14):
+            assert tc.post("/speech/session", headers=headers).status_code == 200
+        assert tc.post("/speech/session", headers=headers).status_code == 429

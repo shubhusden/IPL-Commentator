@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import Counter
+
 import polars as pl
 
 from .models import EvidenceMatch, StatsRequest, StatsResponse
@@ -24,7 +26,7 @@ NUMBER_WORDS = {
     12: "twelve",
 }
 
-SUPPORTED_INTENTS = frozenset({"chase_history", "head_to_head", "prior_finish", "closing_line"})
+SUPPORTED_INTENTS = frozenset({"chase_history", "chase_winners", "head_to_head", "prior_finish", "closing_line"})
 
 
 def _num_word(n: int, *, capitalize: bool = False) -> str:
@@ -187,6 +189,39 @@ def _chase_history(session: ReplaySession, req: StatsRequest) -> StatsResponse:
             "winningMatchIds": winning_ids,
             "note": "Exact runs needed and legal balls left regardless of wickets; ties separate.",
         },
+    )
+
+
+def _chase_winners(session: ReplaySession, req: StatsRequest) -> StatsResponse:
+    """Resolve 'who did it?' only against the comparison served at this ball."""
+    winning_ids = session.last_chase_winning_ids
+    if not winning_ids:
+        return StatsResponse(
+            req.turn_id, req.snapshot_id, req.intent, "clarify",
+            "I have no winning comparison here. Ask for chase history first.",
+        )
+    comparison = _chase_history(session, req)
+    winners = [m for m in comparison.evidence
+               if m.chase_won and not m.is_tie and m.match_id in winning_ids]
+    if not winners:
+        return StatsResponse(req.turn_id, req.snapshot_id, req.intent, "no_data",
+                             "No verified winners for this comparison.")
+
+    counts = Counter(short_team_name(m.batting_team) for m in winners)
+    parts = [f"{team} {_num_word(n)} times" if n > 2 else
+             f"{team} twice" if n == 2 else team for team, n in counts.most_common()]
+    if len(winners) == 1:
+        match = winners[0]
+        who = f"{spoken_player_name(match.primary_batter)} for " if match.primary_batter else ""
+        line = f"{who}{parts[0]} in {match.year}."
+    else:
+        teams = ", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1 else parts[0]
+        line = f"Chase winners were {teams}."
+    return StatsResponse(
+        req.turn_id, req.snapshot_id, req.intent, "ok", line,
+        source_match_ids=sorted(m.match_id for m in winners), wins=len(winners),
+        sample_size=comparison.sample_size, evidence=winners,
+        details={"note": "Winning chases only, with the same runs needed and legal balls left."},
     )
 
 
@@ -550,6 +585,8 @@ def execute_query(session: ReplaySession, req: StatsRequest) -> StatsResponse:
 
     if req.intent == "chase_history":
         return _chase_history(session, req)
+    if req.intent == "chase_winners":
+        return _chase_winners(session, req)
     if req.intent == "head_to_head":
         return _head_to_head(session, req)
     if req.intent == "prior_finish":

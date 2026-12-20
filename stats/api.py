@@ -12,23 +12,26 @@ Adheres to docs/CONTRACT.md (v1):
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from contextlib import asynccontextmanager
+from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from speech.service import Speech, config, local_only
+from speech.service import Playback, Speech, config, require_desk
 
 from .loader import IPLArchive, load_archive
 
-from .console import extra_query, match_catalog, scorecard
+from .console import extra_query, match_catalog, scorecard, team_head_to_head
 from .models import ReplayState, StatsRequest, StatsResponse
 from .names import spoken_player_name
 from .queries import execute_query
@@ -46,6 +49,7 @@ class StrictModel(BaseModel):
 
 
 class LoadMatchPayload(StrictModel):
+    openLastTwoOvers: bool = False
     matchId: int = Field(..., gt=0)
     notation: str | None = Field(default=None, min_length=3, max_length=8)
     cursor: int | None = Field(default=None, ge=0)
@@ -210,6 +214,57 @@ def _build_suggestion(state: ReplayState, session: ReplaySession) -> str:
     return "Has anyone won from here?"
 
 
+def _isolate_replays(app: FastAPI, root: _ServiceState, speech: Speech, secret: str):
+    """Keep the archive shared, but carry a signed replay position per browser tab."""
+    signer = URLSafeTimedSerializer(secret, salt="third-mic-replay-v1")
+
+    @app.middleware("http")
+    async def restore_desk(request: Request, call_next):
+        path = request.url.path
+        if not path.startswith("/replay/") and path not in {"/stats/query", "/speech/lookup", "/speech/audio"}:
+            return await call_next(request)
+
+        token = request.headers.get("x-replay-state")
+        saved = None
+        if token and path != "/replay/load":
+            try:
+                saved = signer.loads(token, max_age=14400)
+            except BadSignature:
+                return Response("Reopen the match to start a new replay.", status_code=409)
+
+        with root.lock:
+            archive, initial = root.ensure_loaded()
+            desk = copy(root)
+        desk.lock = threading.Lock()
+        desk._cached_chase = None
+        session = desk.session = ReplaySession(archive)
+        if saved:
+            mid, cursor, snapshot, references, winners, pending = saved
+            state = session.load_match(mid, cursor)
+            session._snapshot_id = snapshot
+            session.record_evidence(references, chase_winning_ids=winners, balls_remaining=state.balls_remaining)
+        else:
+            session.load_match(initial.match_id, initial.state().cursor)
+            pending = None
+
+        voice = copy(speech)
+        voice.pending = tuple(pending) if pending else None
+        voice.is_current = session.verify_snapshot
+        request.state.desk = desk
+        request.state.voice = voice
+        response = await call_next(request)
+        if response.status_code == 200:
+            session = desk.session
+            state = session.state()
+            response.headers["X-Replay-State"] = signer.dumps([
+                state.match_id, state.cursor, state.snapshot_id,
+                sorted(session.allowed_reference_match_ids), session.last_chase_winning_ids,
+                None if path.startswith("/replay/") else voice.pending,
+            ])
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+
 def create_app(
     *,
     data_dir: str | Path | None = None,
@@ -256,6 +311,15 @@ def create_app(
         allow_headers=["Content-Type"],
     )
 
+    secret = os.getenv("THIRD_MIC_SESSION_SECRET", "").strip()
+    if secret:
+        _isolate_replays(app, service, speech, secret)
+    elif os.getenv("VERCEL"):
+        raise RuntimeError("Set THIRD_MIC_SESSION_SECRET before deployment.")
+
+    def active_desk(request: Request) -> _ServiceState:
+        return getattr(request.state, "desk", service)
+
     @app.get("/health")
     def health() -> dict[str, Any]:
         with service.lock:
@@ -292,14 +356,33 @@ def create_app(
                 items = [m for m in items if any(needle in str(m[k] or "").casefold() for k in keys)]
             return {"matches": items[:limit], "total": len(items), "attribution": ATTRIBUTION_TEXT}
 
+    @app.get("/matches/{match_id}/team-history")
+    def get_team_history(
+        match_id: int,
+        limit: int = Query(default=25, ge=1, le=100),
+    ) -> dict[str, Any]:
+        with service.lock:
+            archive, _session = service.ensure_loaded()
+            if match_id not in service.catalog:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Match {match_id} not found or lacks standard two innings.",
+                )
+            history = team_head_to_head(archive, match_id, limit=limit)
+            if history is None:
+                raise HTTPException(status_code=404, detail=f"Match {match_id} not found.")
+            return history
+
     @app.get("/replay/state")
-    def get_replay_state() -> dict[str, Any]:
+    def get_replay_state(request: Request) -> dict[str, Any]:
+        service = active_desk(request)
         with service.lock:
             _archive, session = service.ensure_loaded()
             return service.replay_payload(session)
 
     @app.post("/replay/load")
-    def load_replay_match(payload: LoadMatchPayload) -> dict[str, Any]:
+    def load_replay_match(request: Request, payload: LoadMatchPayload) -> dict[str, Any]:
+        service = active_desk(request)
         with service.lock:
             archive, session = service.ensure_loaded()
             if payload.matchId not in service.catalog:
@@ -312,6 +395,18 @@ def create_app(
                 candidate.load_match(payload.matchId, cursor=payload.cursor or 0)
                 if payload.notation is not None:
                     candidate.seek_to_notation(payload.notation)
+                elif payload.cursor is None and payload.openLastTwoOvers:
+                    if payload.matchId == 1359487:
+                        candidate.seek_to_notation("19.1")
+                    elif payload.matchId == 1304086:
+                        candidate.seek_to_notation("19.0")
+                    else:
+                        inn2 = archive.get_innings_deliveries(payload.matchId, innings=2)
+                        max_legal = inn2[-1].legal_ball_number if inn2 else 0
+                        open_over = max(0, (max_legal - 1) // 6 - 1)
+                        # Open two overs before the finish while hiding final balls & outcome.
+                        if open_over > 0:
+                            candidate.seek_to_notation(f"{open_over}.0")
                 session = service.session = candidate
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -320,7 +415,8 @@ def create_app(
             return service.replay_payload(session)
 
     @app.post("/replay/step")
-    def step_replay(payload: StepPayload) -> dict[str, Any]:
+    def step_replay(request: Request, payload: StepPayload) -> dict[str, Any]:
+        service = active_desk(request)
         with service.lock:
             _archive, session = service.ensure_loaded()
             session.step(payload.delta)
@@ -328,7 +424,8 @@ def create_app(
             return service.replay_payload(session)
 
     @app.post("/replay/seek")
-    def seek_replay(payload: SeekPayload) -> dict[str, Any]:
+    def seek_replay(request: Request, payload: SeekPayload) -> dict[str, Any]:
+        service = active_desk(request)
         with service.lock:
             _archive, session = service.ensure_loaded()
             try:
@@ -343,7 +440,8 @@ def create_app(
             return service.replay_payload(session)
 
     @app.post("/replay/reset")
-    def reset_replay(payload: ResetPayload | None = None) -> dict[str, Any]:
+    def reset_replay(request: Request, payload: ResetPayload | None = None) -> dict[str, Any]:
+        service = active_desk(request)
         with service.lock:
             _archive, session = service.ensure_loaded()
             if payload and payload.notation is not None:
@@ -358,7 +456,8 @@ def create_app(
             return service.replay_payload(session)
 
     @app.post("/stats/query")
-    def query_stats(payload: StatsQueryPayload) -> dict[str, Any]:
+    def query_stats(request: Request, payload: StatsQueryPayload) -> dict[str, Any]:
+        service = active_desk(request)
         started = time.perf_counter()
         with service.lock:
             _archive, session = service.ensure_loaded()
@@ -394,8 +493,8 @@ def create_app(
                 )
                 cached = True
             elif payload.intent in {"venue", "bowler", "batter", "recent", "situation"} and session.verify_snapshot(payload.snapshotId):
-                request = StatsRequest(payload.turnId, payload.snapshotId, payload.intent)
-                response = extra_query(session, request, service.catalog)
+                query = StatsRequest(payload.turnId, payload.snapshotId, payload.intent)
+                response = extra_query(session, query, service.catalog)
             else:
                 response = execute_query(
                     session,
@@ -416,22 +515,26 @@ def create_app(
         return out
 
     @app.get("/speech/status")
-    def voice_status():
+    def voice_status(response: Response):
+        response.headers["Cache-Control"] = "no-store"
         return {"configured": all(config())}
 
-    voice = APIRouter(prefix="/speech", dependencies=[Depends(local_only)])
+    voice = APIRouter(prefix="/speech", dependencies=[Depends(require_desk)])
     voice.post("/session")(speech.connect)
-    voice.post("/audio")(speech.play)
+
+    @voice.post("/audio")
+    def play_audio(request: Request, payload: Playback):
+        return getattr(request.state, "voice", speech).play(payload)
 
     @voice.post("/lookup")
-    def voice_lookup(payload: StatsQueryPayload):
-        result = query_stats(payload)
+    def voice_lookup(request: Request, payload: StatsQueryPayload):
+        result = query_stats(request, payload)
         if result["status"] != "stale" and payload.intent in {"refuse_future", "clarify"}:
             result.update(status="clarify", line=(
                 "I can only use played deliveries and earlier matches."
                 if payload.intent == "refuse_future" else "Try a chase comparison or name a batter and bowler."
             ))
-        return speech.offer(result)
+        return getattr(request.state, "voice", speech).offer(result)
 
     app.include_router(voice)
     web = Path(__file__).resolve().parent.parent / "web"
