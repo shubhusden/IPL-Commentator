@@ -39,17 +39,50 @@ _STOP_WORDS = frozenset(
         "okay", "hey", "well", "number", "count",
         "left", "remaining", "need", "needed", "needs", "required", "require", "target",
         "equation", "situation", "won", "win", "wins", "lost", "lose", "team", "teams",
-        "side", "sides", "venue", "ground", "stadium",
+        "side", "sides", "venue", "ground", "stadium", "prior", "heading", "going", "last",
     }
 )
 
+_REPLAY_RE = re.compile(
+    r"\b(?:prior to (?:this|the|today'?s?) (?:match|game)|before (?:this|the) (?:match|game)|"
+    r"heading into (?:this|the) (?:match|game)|going into (?:this|the) (?:match|game)|"
+    r"up (?:to|until) (?:this|the) (?:match|game)|before today|prior to today|"
+    r"earlier (?:matches|games)|replay mode)\b"
+)
 _CURRENT_MATCH_RE = re.compile(
     r"\b(?:today'?s?(?: match| game)?|this (?:match|game|innings|chase)|in this (?:match|game|chase)|so far|right now)\b"
 )
 _ARCHIVE_RE = re.compile(
     r"\b(?:entire archive|full archive|through 2026|all[\s-]time|in the archive|overall archive)\b"
 )
-_REPLAY_RE = re.compile(r"\b(?:before today|before this (?:match|game)|prior to today|earlier matches|replay mode)\b")
+_WAKE_PREFIX_RE = re.compile(
+    r"^(?:(?:hello|hey|hi|ok|okay)\s+(?:vikram|vikaram|bikram|vidhita|vidita)[,\s]+)",
+    flags=re.I,
+)
+_MONTHS = {
+    "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
+    "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6, "jul": 7, "july": 7,
+    "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+}
+_ORDINALS: list[tuple[re.Pattern[str], int]] = [
+    (re.compile(r"\b(?:first|1st|option one|option 1|number one|number 1|earlier(?: one| game| match)?)\b"), 1),
+    (re.compile(r"\b(?:second|2nd|option two|option 2|number two|number 2|later(?: one| game| match)?)\b"), 2),
+    (re.compile(r"\b(?:third|3rd|option three|option 3|number three|number 3)\b"), 3),
+    (re.compile(r"\b(?:fourth|4th|option four|option 4|number four|number 4)\b"), 4),
+    (re.compile(r"\b(?:fifth|5th|option five|option 5|number five|number 5)\b"), 5),
+    (re.compile(r"\b(?:last|latest)(?: one| game| match)?\b"), -1),
+]
+_NAV_VERBS_RE = re.compile(
+    r"\b(?:take me to|go to|load|open|find|switch to|pull up|bring up|show me)\b"
+)
+_REPLAY_NEXT_RE = re.compile(r"^(?:please\s+)?(?:next(?: ball| delivery)?|advance(?: one| a ball)?|step forward|bowl(?: the)? next(?: ball)?)$")
+_REPLAY_PREV_RE = re.compile(r"^(?:please\s+)?(?:prev(?:ious)?(?: ball| delivery)?|go back(?: a ball| one ball)?|step back|rewind(?: a ball| one ball)?)$")
+_REPLAY_SEEK_RE = re.compile(r"\b(?:jump|go|seek|move|skip)\s+to\s+(?:over\s+)?(\d{1,2}\.[0-5])\b")
+_SLEEP_RE = re.compile(r"^(?:goodbye|bye|go to sleep|sleep|stop listening|stand ?by|that'?s all(?: thanks| thank you)?)$")
+_EVIDENCE_RE = re.compile(
+    r"^(?:(?:can you |please )?(?:tell me |read |list )?(?:which matches|what matches|the sources|sources|source matches|prove it|evidence|back that up|where is that from))$"
+)
 _FUTURE_RE = re.compile(
     r"\b(?:who wins?|who will win|who won (?:this|the) (?:match|game)|final score|final result|"
     r"what happens? next|next ball|unseen|future (?:match|matches|game|games|deliveries|balls)|"
@@ -212,6 +245,68 @@ def _extract_innings(text: str) -> tuple[int | None, str]:
             cleaned = re.sub(pat, " ", text, flags=re.I)
             return inn, re.sub(r"\s+", " ", cleaned).strip()
     return None, text
+
+
+def _extract_two_teams(text: str) -> list[str]:
+    """Extract up to two distinct canonical IPL teams using non-overlapping word matches."""
+    low = text.lower()
+    # Skip city/venue prepositions like "in Bengaluru" or "at Chennai" unless followed by vs/versus/and/v.
+    found: list[tuple[int, int, str]] = []
+    used: list[tuple[int, int]] = []
+    for alias in _TEAM_KEYS:
+        for m in re.finditer(r"\b" + re.escape(alias) + r"\b", low):
+            s, e = m.start(), m.end()
+            if any(not (e <= us or s >= ue) for us, ue in used):
+                continue
+            before = low[:s].rstrip()
+            after = low[e:].lstrip()
+            is_city_alias = alias in VENUE_ALIASES and VENUE_ALIASES[alias][0] == "city"
+            if is_city_alias and re.search(r"\b(?:at|in)(?:\s+the)?$", before) and not re.match(r"^(?:vs\.?|versus|v|and|against|facing)\b", after):
+                continue
+            canon = TEAM_ALIASES[alias]
+            used.append((s, e))
+            if all(t != canon for _, _, t in found):
+                found.append((s, e, canon))
+    found.sort(key=lambda x: x[0])
+    return [t for _, _, t in found[:2]]
+
+
+def _extract_date_query(text: str, *, allow_bare_day: bool = False) -> str | None:
+    low = text.lower()
+    m_iso = re.search(r"\b(20\d{2})-(\d{1,2})-(\d{1,2})\b", low)
+    if m_iso:
+        return f"{int(m_iso.group(1)):04d}-{int(m_iso.group(2)):02d}-{int(m_iso.group(3)):02d}"
+    months = "|".join(_MONTHS.keys())
+    m_dm = re.search(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({months})\b(?:\s+(20\d{{2}}))?", low)
+    if m_dm:
+        day, mon = int(m_dm.group(1)), _MONTHS[m_dm.group(2)]
+        yr = m_dm.group(3)
+        if 1 <= day <= 31:
+            return f"{int(yr):04d}-{mon:02d}-{day:02d}" if yr else f"{mon:02d}-{day:02d}"
+    m_md = re.search(rf"\b({months})\s+(\d{{1,2}})(?:st|nd|rd|th)?\b(?:[,\s]+(20\d{{2}}))?", low)
+    if m_md:
+        mon, day = _MONTHS[m_md.group(1)], int(m_md.group(2))
+        yr = m_md.group(3)
+        if 1 <= day <= 31:
+            return f"{int(yr):04d}-{mon:02d}-{day:02d}" if yr else f"{mon:02d}-{day:02d}"
+    if allow_bare_day:
+        m_day = re.search(r"\b(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)\b", low)
+        if m_day and 1 <= int(m_day.group(1)) <= 31:
+            return f"day:{int(m_day.group(1))}"
+    return None
+
+
+def _extract_ordinal(text: str) -> int | None:
+    low = text.lower()
+    for pat, idx in _ORDINALS:
+        if pat.search(low):
+            return idx
+    if re.fullmatch(r"(?:(?:take me to|open|load|pick|option|number|game|match|the)\s+)*(1|2|3|4|5|one|two|three|four|five)(?:\s+one)?", low):
+        mapping = {"1": 1, "one": 1, "2": 2, "two": 2, "3": 3, "three": 3, "4": 4, "four": 4, "5": 5, "five": 5}
+        for tok in low.split():
+            if tok in mapping:
+                return mapping[tok]
+    return None
 
 
 def _extract_venue_city(text: str) -> tuple[str | None, str | None, str]:
@@ -398,14 +493,62 @@ def parse_question(
     Used identically by text input and voice transcripts.
     """
     cleaned = _clean_text(raw)
+    cleaned = _WAKE_PREFIX_RE.sub("", cleaned).strip()
     if not cleaned:
         return StructuredQuery(intent="clarify", scope=mode), False
 
     low = cleaned.lower()
 
+    # 0. Voice-first session, navigation, and replay commands (deterministic).
+    if _SLEEP_RE.match(low):
+        return StructuredQuery(intent="sleep_voice", scope=mode), False
+    if re.match(r"^(?:repeat(?: that| it)?|say that again|what did you say|come again|read that again)$", low):
+        return StructuredQuery(intent="repeat_last", scope=mode), False
+    if re.match(r"^(?:save|bookmark|pin)(?: that| this| the line| this line)?$", low):
+        return StructuredQuery(intent="save_line", scope=mode), False
+    if re.match(r"^(?:read|show|list)(?: my)? saved(?: lines)?$|^what did i save$", low):
+        return StructuredQuery(intent="read_saved", scope=mode), False
+    if re.search(r"\b(?:switch to|use|turn on|enable|go to)\s+(?:full\s+)?archive(?:\s+mode)?\b", low):
+        return StructuredQuery(intent="set_scope", scope="archive"), False
+    if re.search(r"\b(?:switch to|use|turn on|enable|go back to|back to)\s+replay(?:\s+mode)?\b", low):
+        return StructuredQuery(intent="set_scope", scope="replay"), False
+    if re.search(r"\b(?:switch to|use|change voice to)\s+vidhita\b", low):
+        return StructuredQuery(intent="set_voice", target_view="vidhita", scope=mode), False
+    if re.search(r"\b(?:switch to|use|change voice to)\s+vikram\b", low):
+        return StructuredQuery(intent="set_voice", target_view="vikram", scope=mode), False
+
+    # UI view navigation (e.g., "take me to the scoreboard page" -> Page 3).
+    if re.search(r"\b(?:scoreboard|replay desk|page (?:3|three)|the desk|match screen|show (?:me )?the screen|full screen|dashboard)\b", low) and not re.search(r"\b(?:vs\.?|versus|against|20\d{2})\b", low):
+        return StructuredQuery(intent="navigate", target_view="desk", scope=mode), False
+    if re.search(r"\b(?:open|show|take me to|view)\s+(?:the\s+)?scorecard\b", low):
+        return StructuredQuery(intent="navigate", target_view="scorecard", scope=mode), False
+    if re.search(r"\b(?:open|show|take me to|view)\s+(?:the\s+)?(?:evidence|proof|source matches)\b", low):
+        return StructuredQuery(intent="navigate", target_view="evidence", scope=mode), False
+    if re.search(r"\b(?:back to voice|voice mode|minimal mode|hide (?:the )?(?:screen|scoreboard)|close (?:the )?(?:screen|scoreboard)|voice stage)\b", low):
+        return StructuredQuery(intent="navigate", target_view="voice", scope=mode), False
+    if re.search(r"\b(?:open|show|take me to)\s+(?:match )?search\b|\b(?:pick another|switch|change|another|different)\s+match\b", low):
+        return StructuredQuery(intent="navigate", target_view="search", scope=mode), False
+
+    # Replay transport commands (checked before _FUTURE_RE so "next ball" works as step!).
+    if _REPLAY_NEXT_RE.match(low):
+        return StructuredQuery(intent="replay_control", replay_cmd="next", scope="current_match"), False
+    if _REPLAY_PREV_RE.match(low):
+        return StructuredQuery(intent="replay_control", replay_cmd="prev", scope="current_match"), False
+    m_seek = _REPLAY_SEEK_RE.search(low)
+    if m_seek:
+        return StructuredQuery(intent="replay_control", replay_cmd="seek", notation=m_seek.group(1), scope="current_match"), False
+    if re.match(r"^(?:please\s+)?(?:play|auto ?play|resume(?: replay)?|start replay)$", low):
+        return StructuredQuery(intent="replay_control", replay_cmd="play", scope="current_match"), False
+    if re.match(r"^(?:please\s+)?(?:pause|pause replay|stop replay|hold on)$", low):
+        return StructuredQuery(intent="replay_control", replay_cmd="pause", scope="current_match"), False
+    if re.match(r"^(?:please\s+)?(?:reset|start over|restart)(?: the)?(?: replay| match)?$", low):
+        return StructuredQuery(intent="replay_control", replay_cmd="reset", scope="current_match"), False
+    if re.match(r"^(?:where are we|what'?s the score|what is the score|current score|match status|match situation|give me the score)$", low):
+        return StructuredQuery(intent="replay_control", replay_cmd="state", scope="current_match"), False
+
     # 1. Explicit repeat / "And now?"
     if _REPEAT_RE.match(low):
-        if context and context.get("intent") in {"chase_history", "situation", "recent", "venue", "player_statistics", "head_to_head", "match_player"}:
+        if context and context.get("intent") in {"chase_history", "situation", "recent", "venue", "player_statistics", "head_to_head", "match_player", "team_history"}:
             return _merge_context(context), False
         return StructuredQuery(intent="chase_history", scope="replay"), False
 
@@ -413,13 +556,51 @@ def parse_question(
     if is_winner_question(low):
         return StructuredQuery(intent="chase_winners", scope="replay"), False
 
+    # 2b. Verbal provenance ("Which matches?" / "Prove it")
+    if _EVIDENCE_RE.match(low):
+        return StructuredQuery(intent="read_evidence", scope=mode), False
+
     # 3. Unsupported non-cricket questions
     if _UNSUPPORTED_RE.search(low):
         return StructuredQuery(intent="clarify", scope=mode), False
 
-    # 4. Future / spoiler refusal (checked before player/stat heuristics, after chase_winners).
+    # 4. Future / spoiler refusal (checked before player/stat heuristics, after chase_winners & replay step).
     if _FUTURE_RE.search(low):
         return StructuredQuery(intent="refuse_future", scope=mode), False
+
+    # 4b. Pending match date/ordinal selection (when user was just read a list of matches).
+    pending_matches = (context or {}).get("pending_matches") or []
+    disc_probe, metric_probe = _extract_metric(cleaned)
+    season_probe, _ = _extract_season(cleaned)
+    teams_probe = _extract_two_teams(cleaned)
+    if pending_matches and len(teams_probe) < 2 and (metric_probe is None or re.search(r"\b(?:game|match|one|date|played on)\b", low)):
+        # Avoid hijacking "second innings" or "first ball".
+        if not re.search(r"\b(?:innings|powerplay|middle|death|ball|over|runs?|wickets?|strike rate|average|economy)\b", low):
+            date_q = _extract_date_query(cleaned, allow_bare_day=True)
+            sel = _extract_ordinal(cleaned)
+            v_sel, c_sel, _ = _extract_venue_city(cleaned)
+            if sel is not None or date_q is not None:
+                return StructuredQuery(intent="select_match", selection=sel, date_query=date_q, venue=v_sel, city=c_sel, scope="replay"), False
+            if (v_sel or c_sel) and (_NAV_VERBS_RE.search(low) or re.search(r"\b(?:the .+ one|game|match|played)\b", low)):
+                return StructuredQuery(intent="select_match", venue=v_sel, city=c_sel, scope="replay"), False
+
+    # 4c. Match discovery ("take me to CSK vs KKR 2018", "load MI vs CSK 2019", "open KKR vs GT 2023")
+    if _NAV_VERBS_RE.search(low) and (teams_probe or (season_probe and re.search(r"\b(?:match|game|chase|replay)\b", low))):
+        v_fm, c_fm, _ = _extract_venue_city(cleaned)
+        date_fm = _extract_date_query(cleaned, allow_bare_day=False)
+        return (
+            StructuredQuery(
+                intent="find_matches",
+                team1=teams_probe[0] if len(teams_probe) >= 1 else None,
+                team2=teams_probe[1] if len(teams_probe) >= 2 else None,
+                season=season_probe,
+                venue=v_fm,
+                city=c_fm,
+                date_query=date_fm,
+                scope="replay",
+            ),
+            False,
+        )
 
     # 5. Closing line / prior finish / chase history / last six
     if re.search(r"\b(?:closing line|wrap up|close it out|recap)\b", low):
@@ -431,33 +612,90 @@ def parse_question(
     if re.search(r"\b(?:last (?:six|6)(?: (?:balls|deliveries))?|momentum|recent)\b", low):
         return StructuredQuery(intent="recent", scope="current_match"), False
 
-    # 6. Determine explicit scope override
-    wants_current = bool(_CURRENT_MATCH_RE.search(low))
-    wants_archive = bool(_ARCHIVE_RE.search(low))
+    # 6. Determine explicit scope override (check & strip replay phrases BEFORE current_match so
+    #    "prior to this match" never triggers "this match"!).
     wants_replay = bool(_REPLAY_RE.search(low))
-    if wants_current:
-        eff_scope: Scope = "current_match"
+    low_without_replay = _REPLAY_RE.sub(" ", low)
+    wants_archive = bool(_ARCHIVE_RE.search(low_without_replay))
+    wants_current = bool(_CURRENT_MATCH_RE.search(low_without_replay)) and not wants_replay
+    if wants_replay:
+        eff_scope: Scope = "replay"
     elif wants_archive:
         eff_scope = "archive"
-    elif wants_replay:
-        eff_scope = "replay"
+    elif wants_current:
+        eff_scope = "current_match"
     else:
         eff_scope = mode
 
     # Choose player resolution pool matching the effective scope.
     pool = all_players if eff_scope == "archive" else historical_players
 
-    # 7. Extract independent filters cleanly
-    work = cleaned
+    # 7. Extract independent filters cleanly (strip replay/archive/current markers first).
+    work = _REPLAY_RE.sub(" ", cleaned)
+    work = _ARCHIVE_RE.sub(" ", work)
+    work = _CURRENT_MATCH_RE.sub(" ", work)
     season, work = _extract_season(work)
     phase, work = _extract_phase(work)
     innings, work = _extract_innings(work)
     opposition, work = _extract_opposition(work)
     venue, city, work = _extract_venue_city(work)
-    work = _CURRENT_MATCH_RE.sub(" ", work)
-    work = _ARCHIVE_RE.sub(" ", work)
-    work = _REPLAY_RE.sub(" ", work)
     work = re.sub(r"\s+", " ", work).strip()
+
+    # 7b. Team-vs-team historical questions (any two franchises, or "these two teams" / "last meeting").
+    active_pair_cue = bool(
+        re.search(
+            r"\b(?:head[\s-]to[\s-]head|their last meeting|last meeting|previous meeting|last time they played|"
+            r"who leads|overall record|rivalry|between (?:these|the) two teams|between them)\b",
+            low,
+        )
+    )
+    is_two_team_query = len(teams_probe) == 2 and not re.search(r"\b(?:take me|load|open)\b", low)
+    if is_two_team_query or (active_pair_cue and not teams_probe):
+        # Ensure an explicit named player (e.g. "Dhoni runs in CSK vs KKR") stays in player_statistics.
+        residual_for_player = work
+        for alias in _TEAM_KEYS:
+            residual_for_player = re.sub(r"\b" + re.escape(alias) + r"\b", " ", residual_for_player, flags=re.I)
+        p_frag, has_p = _extract_player_from_text(residual_for_player, active_roster, pool)
+        has_named_player = False
+        if has_p and p_frag:
+            # Guard against words like "scorer", "highest", "total", "record", "lead", "winner" being fuzzily matched.
+            if not re.fullmatch(r"(?:most|highest|lowest|top|leading|best|last|previous|overall|head|meetings?|record|lead|leads|scorer|scorers|batter|batters|bowler|bowlers|taker|takers|winner|won|played|time|times|total|totals|score|scores|runs?|wickets?|matches?|games?|\s)+", p_frag):
+                r_p = resolve_player(p_frag, active_roster=active_roster, historical_players=pool)
+                has_named_player = r_p.status == "ok" and r_p.player_id is not None
+        if not has_named_player:
+            if re.search(r"\b(?:most sixes|top six|most 6s)\b", low):
+                t_metric = "top_sixes"
+            elif re.search(r"\b(?:best bowling|best figures|best spell)\b", low):
+                t_metric = "best_bowling"
+            elif re.search(r"\b(?:highest|biggest|largest)\s+(?:successful\s+)?chase\b", low):
+                t_metric = "highest_chase"
+            elif re.search(r"\b(?:most runs|top (?:run[\s-]?)?scorer|leading run|highest run)\b", low):
+                t_metric = "top_batter"
+            elif re.search(r"\b(?:most wickets|top (?:wicket[\s-]?)?(?:taker|bowler)|leading wicket)\b", low):
+                t_metric = "top_bowler"
+            elif re.search(r"\b(?:highest|biggest|largest)\s+(?:team\s+)?(?:score|total)\b", low):
+                t_metric = "highest_score"
+            elif re.search(r"\b(?:lowest|smallest)\s+(?:team\s+)?(?:score|total)\b", low):
+                t_metric = "lowest_score"
+            elif re.search(r"\b(?:last|previous|most recent)\s+(?:meeting|match|game|time)\b", low):
+                t_metric = "last_meeting"
+            else:
+                t_metric = "summary"
+            team_opp = opposition if (len(teams_probe) == 2 and re.search(r"\bfor\s+", low)) else None
+            return (
+                StructuredQuery(
+                    intent="team_history",
+                    team1=teams_probe[0] if len(teams_probe) == 2 else None,
+                    team2=teams_probe[1] if len(teams_probe) == 2 else None,
+                    opposition=team_opp,
+                    metric=t_metric,
+                    venue=venue,
+                    city=city,
+                    season=season,
+                    scope="archive" if eff_scope == "archive" else "replay",
+                ),
+                False,
+            )
 
     disc, metric = _extract_metric(work)
     has_filters = any(x is not None for x in (season, phase, innings, opposition, venue, city))
@@ -662,8 +900,11 @@ def parse_question(
         historical_intent = bool(has_filters or wants_archive or wants_replay or re.search(r"\b(?:total|career|ipl|all[\s-]time|overall|historically|ever)\b", low))
         is_active = res.status == "ok" and res.player_id in active_roster
 
-        if wants_current:
-            target_scope: Scope = "current_match"
+        if wants_replay:
+            target_scope: Scope = "replay"
+            target_intent = "player_statistics"
+        elif wants_current:
+            target_scope = "current_match"
             target_intent = "match_player"
         elif historical_intent:
             target_scope = "archive" if eff_scope == "archive" else "replay"

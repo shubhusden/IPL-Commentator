@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from datetime import date as _date
 from typing import Any, Literal
 
 import polars as pl
@@ -95,13 +96,28 @@ class StructuredQuery:
     phase: Phase | None = None
     competition: str = "IPL"
     scope: Scope = "replay"
+    team1: str | None = None
+    team2: str | None = None
+    date_query: str | None = None
+    selection: int | None = None
+    target_view: str | None = None
+    replay_cmd: str | None = None
+    notation: str | None = None
     reference_match_id: int | None = None
     explicit_player_request: bool = False
 
     def to_context_dict(self) -> dict[str, Any]:
         raw = asdict(self)
-        raw.pop("reference_match_id", None)
-        raw.pop("explicit_player_request", None)
+        for drop in (
+            "reference_match_id",
+            "explicit_player_request",
+            "date_query",
+            "selection",
+            "target_view",
+            "replay_cmd",
+            "notation",
+        ):
+            raw.pop(drop, None)
         return {k: v for k, v in raw.items() if v is not None}
 
     def has_filters(self) -> bool:
@@ -111,9 +127,124 @@ class StructuredQuery:
         )
 
 
+_ORDINAL_WORDS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth")
+
+
+def _spoken_date(iso: str, *, include_year: bool = True) -> str:
+    try:
+        dt = _date.fromisoformat(iso)
+        return dt.strftime("%d %B %Y" if include_year else "%d %B").lstrip("0")
+    except ValueError:
+        return iso
+
+
+def match_orientation_line(session: ReplaySession, catalog: dict) -> str:
+    """Concise zero-spoiler spoken orientation for the active replay position."""
+    st = session.state()
+    game = catalog[st.match_id]
+    place = game.get("city") or game["venue"].split(",")[0]
+    bat = short_team_name(st.batting_team)
+    bowl = short_team_name(st.bowling_team)
+    when = _spoken_date(st.date)
+    if st.is_innings_complete and st.outcome:
+        return f"{bowl} versus {bat}, {when} in {place}. Final: {bat} {st.runs} for {st.wickets}, {st.outcome}."
+    striker = spoken_player_name(st.striker) if st.striker else None
+    bowler = spoken_player_name(st.bowler) if st.bowler else None
+    tail = ""
+    if striker and bowler:
+        tail = f" {striker} on strike, {bowler} last bowler."
+    elif striker:
+        tail = f" {striker} on strike."
+    return (
+        f"Loaded {bowl} versus {bat}, {when} in {place}. "
+        f"At {st.overs_notation}, {bat} are {st.runs} for {st.wickets}, "
+        f"needing {st.runs_needed} off {st.balls_remaining}.{tail}"
+    )
+
+
+def ball_update_line(session: ReplaySession, *, action: str) -> str:
+    """Terse spoken update after stepping, seeking, or resetting a replay."""
+    st = session.state()
+    bat = short_team_name(st.batting_team)
+    if st.is_innings_complete and st.outcome:
+        prefix = f"{_delivery_spoken(st.last_delivery)} " if action == "next" and st.last_delivery else ""
+        return f"{prefix}{bat} finish on {st.runs} for {st.wickets} and {st.outcome}."
+    if action == "next" and st.last_delivery:
+        event = _delivery_spoken(st.last_delivery)
+        return (
+            f"{event} {bat} {st.runs} for {st.wickets} at {st.overs_notation}, "
+            f"need {st.runs_needed} off {st.balls_remaining}."
+        )
+    verb = {"prev": "Back to", "seek": "At", "reset": "Reset to"}.get(action, "At")
+    return (
+        f"{verb} {st.overs_notation}. {bat} {st.runs} for {st.wickets}, "
+        f"need {st.runs_needed} off {st.balls_remaining}."
+    )
+
+
+def _delivery_spoken(ball) -> str:
+    if ball.is_wicket_lost:
+        return "Wicket."
+    if ball.is_wide:
+        return f"Wide, {ball.total_runs} run{'s' if ball.total_runs != 1 else ''}."
+    if ball.is_noball:
+        return f"No ball, {ball.total_runs} run{'s' if ball.total_runs != 1 else ''}."
+    if ball.runs_off_bat == 6:
+        return "Six."
+    if ball.runs_off_bat == 4:
+        return "Four."
+    if ball.total_runs == 0:
+        return "Dot ball."
+    if ball.total_runs == 1:
+        return "Single."
+    return f"{ball.total_runs} runs."
+
+
+def compact_source_labels(response: StatsResponse, catalog: dict, limit: int = 5) -> list[str]:
+    """Build short spoken-friendly source descriptions capped for cookie/header state."""
+    labels: list[str] = []
+    seen: set[int] = set()
+    rows = response.details.get("rows") if isinstance(response.details, dict) else None
+    if rows:
+        for row in rows:
+            mid = row.get("match_id") or row.get("matchId")
+            if mid is None or int(mid) in seen:
+                continue
+            mid_int = int(mid)
+            seen.add(mid_int)
+            dt = str(row.get("date") or "")
+            yr = dt[:4]
+            b1 = row.get("batting_team") or row.get("team1") or ""
+            b2 = row.get("bowling_team") or row.get("team2") or ""
+            if b1 and b2:
+                extra = ""
+                if isinstance(row.get("summary"), str) and "·" in row["summary"]:
+                    extra = " " + row["summary"].split("·", 1)[1].strip()
+                labels.append(f"{yr} {short_team_name(str(b1))} vs {short_team_name(str(b2))}{extra}".strip())
+            elif mid_int in catalog:
+                m = catalog[mid_int]
+                labels.append(f"{m['season']} {m['bowl']} vs {m['bat']} in {m.get('city') or m['venue'].split(',')[0]}")
+            if len(labels) >= limit:
+                return labels
+    for mid in response.source_match_ids:
+        if mid in seen:
+            continue
+        seen.add(mid)
+        m = catalog.get(mid)
+        if m:
+            labels.append(f"{m['season']} {m['bowl']} vs {m['bat']} in {m.get('city') or m['venue'].split(',')[0]}")
+        else:
+            labels.append(f"match {mid}")
+        if len(labels) >= limit:
+            break
+    return labels
+
+
 def _format_understood(q: StructuredQuery, *, resolved: list[str] | None = None, cutoff_date: str | None = None) -> str:
     parts: list[str] = []
-    if resolved:
+    if q.team1 and q.team2:
+        parts.append(f"{short_team_name(q.team1)} vs {short_team_name(q.team2)}")
+    elif resolved:
         parts.append(" vs ".join(resolved))
     elif q.player:
         parts.append(q.player)
@@ -1008,6 +1139,567 @@ def _venue_history_response(session: ReplaySession, turn_id: str, q: StructuredQ
     )
 
 
+def _pending_item(m: dict) -> dict[str, Any]:
+    return {
+        "matchId": int(m["matchId"]),
+        "date": str(m["date"]),
+        "season": str(m["season"]),
+        "city": str(m.get("city") or ""),
+        "venue": str(m["venue"]).split(",")[0],
+        "bat": str(m["bat"]),
+        "bowl": str(m["bowl"]),
+    }
+
+
+def _match_date_token(iso_date: str, date_query: str) -> bool:
+    if len(date_query) == 10:
+        return iso_date == date_query
+    if len(date_query) == 5:
+        return iso_date[5:] == date_query
+    if date_query.startswith("day:"):
+        return iso_date.endswith(f"-{int(date_query[4:]):02d}")
+    return False
+
+
+def _format_pending_list(items: list[dict[str, Any]], *, label: str) -> str:
+    spoken = []
+    for idx, m in enumerate(items[:5]):
+        ord_word = _ORDINAL_WORDS[idx].capitalize() if idx < len(_ORDINAL_WORDS) else f"Option {idx + 1}"
+        place = m.get("city") or m.get("venue") or ""
+        date_txt = _spoken_date(str(m["date"]), include_year=False)
+        spoken.append(f"{ord_word}, {date_txt} in {place}" if place else f"{ord_word}, {date_txt}")
+    return f"{label} {'. '.join(spoken)}. Which date?"
+
+
+def _find_matches_response(session: ReplaySession, turn_id: str, q: StructuredQuery, catalog: dict) -> StatsResponse:
+    state = session.state()
+    c1 = canonical_team_name(q.team1) if q.team1 else None
+    c2 = canonical_team_name(q.team2) if q.team2 else None
+    hits: list[dict] = []
+    for m in catalog.values():
+        mc1 = canonical_team_name(str(m["team1"]))
+        mc2 = canonical_team_name(str(m["team2"]))
+        if c1 and c2:
+            if {mc1, mc2} != {c1, c2}:
+                continue
+        elif c1:
+            if c1 not in (mc1, mc2):
+                continue
+        if q.season is not None and str(m["season"]) != str(q.season):
+            continue
+        if q.venue and m["venue"] != q.venue and not m["venue"].startswith(q.venue.split(",")[0]):
+            continue
+        if q.city and str(m.get("city") or "").lower() != q.city.lower():
+            continue
+        if q.date_query and not _match_date_token(str(m["date"]), q.date_query):
+            continue
+        hits.append(m)
+
+    hits.sort(key=lambda x: (str(x["date"]), int(x["matchId"])))
+    pair_label = (
+        f"{short_team_name(q.team1)} versus {short_team_name(q.team2)}"
+        if q.team1 and q.team2
+        else (short_team_name(q.team1) if q.team1 else "matching")
+    )
+    season_label = f" in {q.season}" if q.season else ""
+
+    if not hits:
+        return StatsResponse(
+            turn_id=turn_id,
+            snapshot_id=state.snapshot_id,
+            intent="find_matches",
+            status="no_data",
+            line=f"No eligible {pair_label} chases found{season_label}.",
+            details={"understood": _format_understood(q, cutoff_date=state.date), "scope": "catalog"},
+        )
+
+    if len(hits) == 1:
+        chosen = _pending_item(hits[0])
+        return StatsResponse(
+            turn_id=turn_id,
+            snapshot_id=state.snapshot_id,
+            intent="select_match",
+            status="ok",
+            line=f"Opening {chosen['bowl']} versus {chosen['bat']} on {_spoken_date(chosen['date'])}.",
+            source_match_ids=[chosen["matchId"]],
+            details={
+                "action": {"type": "load_match", "matchId": chosen["matchId"], "openLastTwoOvers": True},
+                "pendingMatches": [chosen],
+                "understood": f"Open {chosen['bowl']} vs {chosen['bat']} ({chosen['date']})",
+                "scope": "catalog",
+            },
+        )
+
+    if len(hits) > 5:
+        shown = [_pending_item(m) for m in hits[-5:]]
+        line = _format_pending_list(shown, label=f"Found {len(hits)} {pair_label} games{season_label}. Latest {len(shown)}:")
+    else:
+        shown = [_pending_item(m) for m in hits]
+        count_word = _num_word(len(shown), capitalize=True)
+        line = _format_pending_list(shown, label=f"{count_word} {pair_label} games{season_label}.")
+
+    return StatsResponse(
+        turn_id=turn_id,
+        snapshot_id=state.snapshot_id,
+        intent="find_matches",
+        status="clarify",
+        line=line,
+        source_match_ids=[m["matchId"] for m in shown],
+        details={
+            "pendingMatches": shown,
+            "rows": [
+                {
+                    "match_id": m["matchId"],
+                    "date": m["date"],
+                    "batting_team": m["bat"],
+                    "bowling_team": m["bowl"],
+                    "venue": m["venue"],
+                    "summary": f"{m['city'] or m['venue']} · Season {m['season']}",
+                }
+                for m in shown
+            ],
+            "note": "Eligible replay chases sorted by date. Outcomes stay hidden until played.",
+            "understood": f"Find {pair_label}{season_label}",
+            "scope": "catalog",
+        },
+    )
+
+
+def _select_match_response(session: ReplaySession, turn_id: str, q: StructuredQuery, catalog: dict) -> StatsResponse:
+    state = session.state()
+    ctx = session.query_context or {}
+    pending = ctx.get("pending_matches") or []
+    if not pending:
+        if q.team1 or q.season or q.date_query:
+            return _find_matches_response(session, turn_id, q, catalog)
+        return StatsResponse(
+            turn_id=turn_id,
+            snapshot_id=state.snapshot_id,
+            intent="select_match",
+            status="clarify",
+            line="Tell me which teams and season first, for example CSK versus KKR 2018.",
+            details={"understood": "No pending match list"},
+        )
+
+    matched: list[dict[str, Any]] = []
+    if q.selection is not None:
+        idx = q.selection - 1 if q.selection > 0 else len(pending) + q.selection
+        if 0 <= idx < len(pending):
+            matched = [pending[idx]]
+    elif q.date_query:
+        matched = [m for m in pending if _match_date_token(str(m["date"]), q.date_query)]
+    elif q.city or q.venue:
+        needle = (q.city or q.venue.split(",")[0]).lower()
+        matched = [
+            m for m in pending
+            if needle in str(m.get("city") or "").lower() or needle in str(m.get("venue") or "").lower()
+        ]
+
+    if len(matched) == 1:
+        chosen = matched[0]
+        return StatsResponse(
+            turn_id=turn_id,
+            snapshot_id=state.snapshot_id,
+            intent="select_match",
+            status="ok",
+            line=f"Opening {chosen['bowl']} versus {chosen['bat']} on {_spoken_date(str(chosen['date']))}.",
+            source_match_ids=[int(chosen["matchId"])],
+            details={
+                "action": {"type": "load_match", "matchId": int(chosen["matchId"]), "openLastTwoOvers": True},
+                "understood": f"Open {chosen['bowl']} vs {chosen['bat']} ({chosen['date']})",
+                "scope": "catalog",
+            },
+        )
+
+    label = "I couldn't match that date." if not matched else "More than one game matched."
+    return StatsResponse(
+        turn_id=turn_id,
+        snapshot_id=state.snapshot_id,
+        intent="select_match",
+        status="clarify",
+        line=_format_pending_list(pending, label=label),
+        details={"pendingMatches": pending, "understood": "Pick from listed match dates"},
+    )
+
+
+def _team_history_response(session: ReplaySession, turn_id: str, q: StructuredQuery, catalog: dict) -> StatsResponse:
+    """Historical stats between any two IPL franchises, never restricted to the active game."""
+    state = session.state()
+    cutoff = state.date
+    eff_scope: Scope = "archive" if q.scope == "archive" else "replay"
+    raw_t1 = q.team1 or state.bowling_team
+    raw_t2 = q.team2 or state.batting_team
+    c1 = canonical_team_name(raw_t1)
+    c2 = canonical_team_name(raw_t2)
+    pair = [c1, c2]
+    n1 = short_team_name(raw_t1)
+    n2 = short_team_name(raw_t2)
+    scope_txt = _scope_suffix(eff_scope)
+
+    matches_df = session.archive.matches.with_columns(
+        [
+            pl.col("team1").replace(CANONICAL_TEAM).alias("_c1"),
+            pl.col("team2").replace(CANONICAL_TEAM).alias("_c2"),
+            pl.col("winner").replace(CANONICAL_TEAM).alias("_cw"),
+        ]
+    ).filter(
+        pl.col("_c1").is_in(pair)
+        & pl.col("_c2").is_in(pair)
+        & (pl.col("_c1") != pl.col("_c2"))
+    )
+    if eff_scope == "replay":
+        matches_df = matches_df.filter(pl.col("date") < cutoff)
+    if q.season is not None:
+        matches_df = matches_df.filter(pl.col("season_year") == q.season)
+    if q.venue:
+        matches_df = matches_df.filter(pl.col("venue_canonical") == q.venue)
+    elif q.city:
+        matches_df = matches_df.filter(pl.col("city_canonical") == q.city)
+
+    matches_df = matches_df.sort(["date", "match_id"], descending=[True, True])
+    ctx_q = StructuredQuery(
+        **{
+            **asdict(q),
+            "intent": "team_history",
+            "team1": c1,
+            "team2": c2,
+            "scope": eff_scope,
+        }
+    )
+    filt = _filter_phrase(StructuredQuery(intent="team_history", venue=q.venue, city=q.city, season=q.season))
+
+    if matches_df.is_empty():
+        return StatsResponse(
+            turn_id=turn_id,
+            snapshot_id=state.snapshot_id,
+            intent="team_history",
+            status="no_data",
+            line=f"No earlier IPL meetings between {n1} and {n2}{filt} {scope_txt}.",
+            details={
+                "scope": eff_scope,
+                "cutoffDate": cutoff if eff_scope == "replay" else None,
+                "understood": _format_understood(ctx_q, cutoff_date=cutoff),
+                "query": ctx_q.to_context_dict(),
+            },
+        )
+
+    mids = [int(x) for x in matches_df["match_id"].to_list()]
+    metric = q.metric or "summary"
+
+    if metric == "last_meeting":
+        last = matches_df.row(0, named=True)
+        dt_txt = _spoken_date(str(last["date"]))
+        place = str(last["city_canonical"] or last["venue_canonical"]).split(",")[0]
+        res_low = str(last["result"] or "").lower()
+        if res_low == "tie":
+            outcome = "the match ended in a tie"
+        elif res_low == "no result":
+            outcome = "there was no result"
+        else:
+            winner = short_team_name(str(last["winner"]))
+            margin = str(last["result"]).replace("won by 1 wickets", "won by 1 wicket").replace("won by 1 runs", "won by 1 run")
+            outcome = f"{winner} {margin}"
+        line = f"Last {n1} versus {n2} meeting{filt} {scope_txt}: on {dt_txt} in {place}, {outcome}."
+        rows = [
+            {
+                "match_id": int(last["match_id"]),
+                "date": str(last["date"]),
+                "batting_team": str(last["team1"]),
+                "bowling_team": str(last["team2"]),
+                "venue": str(last["venue_canonical"]),
+                "summary": f"{outcome} · {place}",
+            }
+        ]
+        source_ids = [int(last["match_id"])]
+    elif metric in {"top_batter", "most_runs"}:
+        df = session.archive.deliveries.filter(pl.col("match_id").is_in(mids) & (pl.col("innings") <= 2))
+        if q.opposition:
+            df = df.filter(pl.col("bowling_team").replace(CANONICAL_TEAM) == canonical_team_name(q.opposition))
+        top = (
+            df.group_by("batter")
+            .agg(
+                [
+                    pl.col("runs_off_bat").sum().alias("runs"),
+                    pl.col("is_batter_ball").sum().alias("balls"),
+                    pl.col("match_id").n_unique().alias("matches"),
+                ]
+            )
+            .sort(["runs", "balls"], descending=[True, False])
+            .head(3)
+            .to_dicts()
+        )
+        lead = top[0]
+        lead_sr = round(lead["runs"] * 100.0 / lead["balls"], 1) if lead["balls"] else 0.0
+        line = (
+            f"{display_player_name(lead['batter'])} leads {n1} versus {n2}{filt} {scope_txt} "
+            f"with {int(lead['runs']):,} runs off {int(lead['balls']):,} balls (SR {lead_sr:.1f})."
+        )
+        if len(top) > 1:
+            line += f" Next is {display_player_name(top[1]['batter'])} on {int(top[1]['runs']):,}."
+        rows = [
+            {
+                "match_id": mids[0],
+                "date": str(matches_df["date"][0]),
+                "batting_team": n1,
+                "bowling_team": n2,
+                "venue": f"{len(mids)} meetings",
+                "summary": f"{display_player_name(r['batter'])} · {int(r['runs'])} ({int(r['balls'])})",
+            }
+            for r in top
+        ]
+        source_ids = sorted(mids)
+    elif metric in {"top_bowler", "most_wickets"}:
+        df = session.archive.deliveries.filter(pl.col("match_id").is_in(mids) & (pl.col("innings") <= 2))
+        if q.opposition:
+            df = df.filter(pl.col("batting_team").replace(CANONICAL_TEAM) == canonical_team_name(q.opposition))
+        top = (
+            df.group_by("bowler")
+            .agg(
+                [
+                    pl.col("is_bowler_wicket").sum().alias("wkts"),
+                    pl.col("bowler_runs").sum().alias("runs"),
+                    pl.col("is_legal").sum().alias("balls"),
+                ]
+            )
+            .sort(["wkts", "runs"], descending=[True, False])
+            .head(3)
+            .to_dicts()
+        )
+        lead = top[0]
+        econ = round(lead["runs"] * 6.0 / lead["balls"], 2) if lead["balls"] else 0.0
+        line = (
+            f"{display_player_name(lead['bowler'])} leads {n1} versus {n2}{filt} {scope_txt} "
+            f"with {int(lead['wkts'])} wickets (econ {econ:.2f})."
+        )
+        if len(top) > 1:
+            line += f" Next is {display_player_name(top[1]['bowler'])} with {int(top[1]['wkts'])}."
+        rows = [
+            {
+                "match_id": mids[0],
+                "date": str(matches_df["date"][0]),
+                "batting_team": n1,
+                "bowling_team": n2,
+                "venue": f"{len(mids)} meetings",
+                "summary": f"{display_player_name(r['bowler'])} · {int(r['wkts'])} wkts",
+            }
+            for r in top
+        ]
+        source_ids = sorted(mids)
+    elif metric == "top_sixes":
+        df = session.archive.deliveries.filter(
+            pl.col("match_id").is_in(mids) & (pl.col("innings") <= 2) & (pl.col("runs_off_bat") == 6)
+        )
+        if q.opposition:
+            df = df.filter(pl.col("bowling_team").replace(CANONICAL_TEAM) == canonical_team_name(q.opposition))
+        if df.is_empty():
+            return StatsResponse(
+                turn_id=turn_id, snapshot_id=state.snapshot_id, intent="team_history", status="no_data",
+                line=f"No sixes recorded in {n1} versus {n2}{filt} {scope_txt}.",
+            )
+        top = df.group_by("batter").agg(pl.len().alias("sixes")).sort(["sixes", "batter"], descending=[True, False]).head(3).to_dicts()
+        lead = top[0]
+        line = f"{display_player_name(lead['batter'])} hit the most sixes in {n1} versus {n2}{filt} {scope_txt} with {int(lead['sixes'])}."
+        if len(top) > 1:
+            line += f" Next is {display_player_name(top[1]['batter'])} with {int(top[1]['sixes'])}."
+        rows = [
+            {"match_id": mids[0], "date": str(matches_df["date"][0]), "batting_team": n1, "bowling_team": n2,
+             "venue": f"{len(mids)} meetings", "summary": f"{display_player_name(r['batter'])} · {int(r['sixes'])} sixes"}
+            for r in top
+        ]
+        source_ids = sorted(mids)
+    elif metric == "best_bowling":
+        df = session.archive.deliveries.filter(pl.col("match_id").is_in(mids) & (pl.col("innings") <= 2))
+        if q.opposition:
+            df = df.filter(pl.col("batting_team").replace(CANONICAL_TEAM) == canonical_team_name(q.opposition))
+        spells = (
+            df.group_by("match_id", "date", "bowler", "bowling_team", "batting_team", "venue_canonical")
+            .agg([
+                pl.col("is_bowler_wicket").sum().alias("wkts"),
+                pl.col("bowler_runs").sum().alias("runs"),
+                pl.col("is_legal").sum().alias("balls"),
+            ])
+            .sort(["wkts", "runs", "date"], descending=[True, False, True])
+            .head(3)
+            .to_dicts()
+        )
+        best = spells[0]
+        yr = str(best["date"])[:4]
+        line = (
+            f"Best bowling in {n1} versus {n2}{filt} {scope_txt}: "
+            f"{display_player_name(best['bowler'])} took {int(best['wkts'])} for {int(best['runs'])} in {yr}."
+        )
+        rows = [
+            {"match_id": int(r["match_id"]), "date": str(r["date"]), "batting_team": str(r["batting_team"]),
+             "bowling_team": str(r["bowling_team"]), "venue": str(r["venue_canonical"]),
+             "summary": f"{display_player_name(r['bowler'])} · {int(r['wkts'])}/{int(r['runs'])}"}
+            for r in spells
+        ]
+        source_ids = sorted({int(r["match_id"]) for r in spells})
+    elif metric == "highest_chase":
+        won_chases = matches_df.filter(pl.col("winner").is_not_null() & (pl.col("result") != "tie") & (pl.col("result") != "no result"))
+        df = session.archive.deliveries.filter(pl.col("match_id").is_in(mids) & (pl.col("innings") == 2))
+        totals = (
+            df.group_by("match_id", "date", "batting_team", "bowling_team", "venue_canonical")
+            .agg([pl.col("total_runs").sum().alias("runs"), pl.col("is_wicket_lost").sum().alias("wkts")])
+            .join(won_chases.select(["match_id", "winner", "result"]), on="match_id", how="inner")
+            .filter(pl.col("batting_team").replace(CANONICAL_TEAM) == pl.col("winner").replace(CANONICAL_TEAM))
+            .sort(["runs", "date"], descending=[True, True])
+            .head(3)
+            .to_dicts()
+        )
+        if not totals:
+            return StatsResponse(
+                turn_id=turn_id, snapshot_id=state.snapshot_id, intent="team_history", status="no_data",
+                line=f"No successful chases in {n1} versus {n2}{filt} {scope_txt}.",
+            )
+        best = totals[0]
+        team_lbl = short_team_name(str(best["batting_team"]))
+        yr = str(best["date"])[:4]
+        line = (
+            f"Highest successful chase in {n1} versus {n2}{filt} {scope_txt}: "
+            f"{team_lbl} made {int(best['runs'])} for {int(best['wkts'])} in {yr}."
+        )
+        rows = [
+            {"match_id": int(r["match_id"]), "date": str(r["date"]), "batting_team": str(r["batting_team"]),
+             "bowling_team": str(r["bowling_team"]), "venue": str(r["venue_canonical"]),
+             "summary": f"{short_team_name(str(r['batting_team']))} chased {int(r['runs'])}/{int(r['wkts'])}"}
+            for r in totals
+        ]
+        source_ids = [int(r["match_id"]) for r in totals]
+    elif metric in {"highest_score", "lowest_score"}:
+        df = session.archive.deliveries.filter(pl.col("match_id").is_in(mids) & (pl.col("innings") <= 2))
+        totals = (
+            df.group_by("match_id", "date", "innings", "batting_team", "bowling_team", "venue_canonical")
+            .agg(
+                [
+                    pl.col("total_runs").sum().alias("runs"),
+                    pl.col("is_wicket_lost").sum().alias("wkts"),
+                    pl.col("is_legal").sum().alias("balls"),
+                ]
+            )
+        )
+        if metric == "lowest_score":
+            completed = totals.filter((pl.col("wkts") >= 10) | (pl.col("balls") >= 120))
+            if completed.is_empty():
+                completed = totals
+            top = completed.sort(["runs", "date"], descending=[False, True]).head(3).to_dicts()
+            word = "Lowest"
+        else:
+            top = totals.sort(["runs", "date"], descending=[True, True]).head(3).to_dicts()
+            word = "Highest"
+        best = top[0]
+        team_lbl = short_team_name(str(best["batting_team"]))
+        yr = str(best["date"])[:4]
+        line = (
+            f"{word} total in {n1} versus {n2}{filt} {scope_txt}: "
+            f"{team_lbl} made {int(best['runs'])} for {int(best['wkts'])} in {yr}."
+        )
+        rows = [
+            {
+                "match_id": int(r["match_id"]),
+                "date": str(r["date"]),
+                "batting_team": str(r["batting_team"]),
+                "bowling_team": str(r["bowling_team"]),
+                "venue": str(r["venue_canonical"]),
+                "summary": f"{short_team_name(str(r['batting_team']))} {int(r['runs'])}/{int(r['wkts'])}",
+            }
+            for r in top
+        ]
+        source_ids = [int(r["match_id"]) for r in top]
+    else:
+        wins1 = wins2 = ties = nr = 0
+        rows = []
+        for row in matches_df.iter_rows(named=True):
+            res_low = str(row["result"] or "").lower()
+            if res_low == "tie":
+                ties += 1
+                lbl = "Tie"
+            elif res_low == "no result":
+                nr += 1
+                lbl = "No result"
+            elif row["_cw"] == c1:
+                wins1 += 1
+                lbl = f"{n1} {row['result']}"
+            elif row["_cw"] == c2:
+                wins2 += 1
+                lbl = f"{n2} {row['result']}"
+            else:
+                lbl = str(row["result"] or "")
+            lbl = lbl.replace("won by 1 wickets", "won by 1 wicket").replace("won by 1 runs", "won by 1 run")
+            rows.append(
+                {
+                    "match_id": int(row["match_id"]),
+                    "date": str(row["date"]),
+                    "batting_team": str(row["team1"]),
+                    "bowling_team": str(row["team2"]),
+                    "venue": str(row["venue_canonical"]),
+                    "summary": f"{lbl} · {row['city_canonical'] or row['venue_canonical']}",
+                }
+            )
+        extras = []
+        if ties:
+            extras.append(f"{ties} tie{'s' if ties != 1 else ''}")
+        if nr:
+            extras.append(f"{nr} no result{'s' if nr != 1 else ''}")
+        extra_txt = f", with {' and '.join(extras)}" if extras else ""
+        if wins1 > wins2:
+            lead_txt = f"{n1} lead {n2} {wins1} to {wins2}"
+        elif wins2 > wins1:
+            lead_txt = f"{n2} lead {n1} {wins2} to {wins1}"
+        else:
+            lead_txt = f"{n1} and {n2} are level at {wins1} each"
+        line = f"{lead_txt}{filt} {scope_txt} across {len(mids)} meeting{'s' if len(mids) != 1 else ''}{extra_txt}."
+        source_ids = sorted(mids)
+
+    if eff_scope == "replay":
+        session.record_evidence(source_ids)
+    return StatsResponse(
+        turn_id=turn_id,
+        snapshot_id=state.snapshot_id,
+        intent="team_history",
+        status="ok",
+        line=line,
+        source_match_ids=source_ids,
+        details={
+            "team1": c1,
+            "team2": c2,
+            "metric": metric,
+            "scope": eff_scope,
+            "cutoffDate": cutoff if eff_scope == "replay" else None,
+            "rows": rows[:15],
+            "note": f"{n1} vs {n2} · {'full IPL archive (through May 2026)' if eff_scope == 'archive' else 'earlier IPL meetings before ' + cutoff}.",
+            "understood": _format_understood(ctx_q, cutoff_date=cutoff),
+            "query": ctx_q.to_context_dict(),
+        },
+    )
+
+
+def _read_evidence_response(session: ReplaySession, turn_id: str, q: StructuredQuery) -> StatsResponse:
+    state = session.state()
+    ctx = session.query_context or {}
+    sources = ctx.get("last_sources") or []
+    if not sources:
+        return StatsResponse(
+            turn_id=turn_id,
+            snapshot_id=state.snapshot_id,
+            intent="read_evidence",
+            status="no_data",
+            line="Ask a stat question first, then say which matches to hear its sources.",
+            details={"understood": "No prior sources"},
+        )
+    shown = sources[:3]
+    total = int(ctx.get("last_source_count") or len(sources))
+    tail = f" Out of {total} total." if total > len(shown) else ""
+    return StatsResponse(
+        turn_id=turn_id,
+        snapshot_id=state.snapshot_id,
+        intent="read_evidence",
+        status="ok",
+        line=f"Top sources: {'. '.join(shown)}.{tail}",
+        details={"understood": "Read top source matches"},
+    )
+
+
 def execute_structured_query(
     session: ReplaySession,
     turn_id: str,
@@ -1029,6 +1721,146 @@ def execute_structured_query(
 
     state = session.state()
     cutoff = state.date
+
+    if q.intent == "find_matches":
+        return _find_matches_response(session, turn_id, q, catalog)
+
+    if q.intent == "select_match":
+        return _select_match_response(session, turn_id, q, catalog)
+
+    if q.intent == "read_evidence":
+        return _read_evidence_response(session, turn_id, q)
+
+    if q.intent == "navigate":
+        view = q.target_view or "desk"
+        lines = {
+            "desk": "Opening the scoreboard.",
+            "scorecard": "Opening the scorecard.",
+            "evidence": "Opening the match evidence.",
+            "search": "Opening match search.",
+            "voice": "Back to voice mode.",
+        }
+        return StatsResponse(
+            turn_id=turn_id,
+            snapshot_id=state.snapshot_id,
+            intent="navigate",
+            status="ok",
+            line=lines.get(view, "Opening the scoreboard."),
+            details={"action": {"type": "navigate", "view": view}, "understood": f"Navigate to {view}"},
+        )
+
+    if q.intent == "replay_control":
+        cmd = q.replay_cmd or "state"
+        if cmd == "state":
+            return StatsResponse(
+                turn_id=turn_id,
+                snapshot_id=state.snapshot_id,
+                intent="replay_control",
+                status="ok",
+                line=match_orientation_line(session, catalog),
+                source_match_ids=[state.match_id],
+                details={"understood": "Current match status"},
+            )
+        if cmd == "play":
+            return StatsResponse(
+                turn_id=turn_id,
+                snapshot_id=state.snapshot_id,
+                intent="replay_control",
+                status="ok",
+                line="Playing the replay.",
+                details={"action": {"type": "play"}, "understood": "Play replay"},
+            )
+        if cmd == "pause":
+            return StatsResponse(
+                turn_id=turn_id,
+                snapshot_id=state.snapshot_id,
+                intent="replay_control",
+                status="ok",
+                line="Paused.",
+                details={"action": {"type": "pause"}, "understood": "Pause replay"},
+            )
+        return StatsResponse(
+            turn_id=turn_id,
+            snapshot_id=state.snapshot_id,
+            intent="replay_control",
+            status="ok",
+            line=match_orientation_line(session, catalog),
+            details={"action": {"type": cmd, "notation": q.notation}, "understood": f"Replay {cmd}"},
+        )
+
+    if q.intent == "set_scope":
+        target = "archive" if q.scope == "archive" else "replay"
+        line = (
+            "Switched to archive mode through May 2026."
+            if target == "archive"
+            else f"Back in replay mode, strictly before {_spoken_date(cutoff)}."
+        )
+        return StatsResponse(
+            turn_id=turn_id,
+            snapshot_id=state.snapshot_id,
+            intent="set_scope",
+            status="ok",
+            line=line,
+            details={"action": {"type": "set_scope", "scope": target}, "understood": f"Scope → {target}"},
+        )
+
+    if q.intent == "set_voice":
+        voice_name = q.target_view if q.target_view in {"vikram", "vidhita"} else "vikram"
+        return StatsResponse(
+            turn_id=turn_id,
+            snapshot_id=state.snapshot_id,
+            intent="set_voice",
+            status="ok",
+            line=f"Switched to {voice_name.capitalize()}.",
+            details={"action": {"type": "set_voice", "voice": voice_name}, "understood": f"Voice → {voice_name}"},
+        )
+
+    if q.intent == "repeat_last":
+        last_line = (session.query_context or {}).get("last_line")
+        return StatsResponse(
+            turn_id=turn_id,
+            snapshot_id=state.snapshot_id,
+            intent="repeat_last",
+            status="ok" if last_line else "no_data",
+            line=str(last_line) if last_line else "Nothing to repeat yet. Ask me any IPL question.",
+            details={"understood": "Repeat last line"},
+        )
+
+    if q.intent == "save_line":
+        return StatsResponse(
+            turn_id=turn_id,
+            snapshot_id=state.snapshot_id,
+            intent="save_line",
+            status="ok",
+            line="Saved that line.",
+            details={"action": {"type": "save_line"}, "understood": "Save last line"},
+        )
+
+    if q.intent == "read_saved":
+        return StatsResponse(
+            turn_id=turn_id,
+            snapshot_id=state.snapshot_id,
+            intent="read_saved",
+            status="ok",
+            line="Reading saved lines.",
+            details={"action": {"type": "read_saved"}, "understood": "Read saved lines"},
+        )
+
+    if q.intent == "sleep_voice":
+        return StatsResponse(
+            turn_id=turn_id,
+            snapshot_id=state.snapshot_id,
+            intent="sleep_voice",
+            status="ok",
+            line="Standing by. Say hello Vikram whenever you need me.",
+            details={"action": {"type": "sleep_voice"}, "understood": "Sleep"},
+        )
+
+    if q.intent == "team_history":
+        future_err = _season_future_guard(q, cutoff, turn_id, state.snapshot_id)
+        if future_err is not None:
+            return future_err
+        return _team_history_response(session, turn_id, q, catalog)
 
     if q.intent == "refuse_future":
         return StatsResponse(

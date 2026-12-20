@@ -15,8 +15,9 @@
       <button type="button" class="brand" id="brand-home" aria-label="Third Mic home">
         <img src="/mark.svg" width="34" height="34" alt="">THIRD MIC
       </button>
-      <span class="product">Replay desk</span>
+      <span class="product">Voice desk</span>
       <div class="tools">
+        <button type="button" id="nav-voice" class="outline" hidden>Voice</button>
         <button type="button" id="nav-back" class="outline" hidden></button>
         <button type="button" class="icon" id="keys" aria-label="Keyboard shortcuts" title="Keyboard shortcuts" data-icon="keys" hidden></button>
       </div>
@@ -26,8 +27,37 @@
   <main class="wrap">
     <div id="banner" role="alert" hidden><span></span><button type="button" id="retry">Reconnect</button></div>
 
+    <!-- PAGE 0 (DEFAULT): MINIMAL VOICE STAGE -->
+    <section id="page-voice" class="stage voice-stage" data-state="idle" aria-label="Voice assistant">
+      <div class="voice-shell">
+        <span class="flag"><i></i>Voice-First · Historical IPL</span>
+        <button type="button" id="stage-mic" class="orb-btn" aria-pressed="false" aria-describedby="stage-status" aria-label="Enable microphone and wake Vikram">
+          <span class="orb-ring" aria-hidden="true"></span>
+          <span class="orb-core" data-icon="mic"></span>
+        </button>
+        <div class="stage-copy">
+          <h1 id="stage-heading">Tap to arm Vikram</h1>
+          <p id="stage-status" role="status">Click once to enable the mic, then say “Hello Vikram”.</p>
+          <p id="stage-caption" class="stage-caption" aria-live="polite"></p>
+        </div>
+        <div class="stage-controls">
+          <select id="stage-speaker" aria-label="Assistant voice">
+            <option value="vikram" selected>Vikram</option>
+            <option value="vidhita">Vidhita</option>
+          </select>
+          <button type="button" id="stage-mute" class="outline" aria-pressed="false" aria-label="Mute spoken replies">Audio on</button>
+          <button type="button" id="btn-open-desk" class="outline">Scoreboard →</button>
+        </div>
+        <p id="stage-match" class="stage-meta">Say “take me to CSK vs KKR 2018” or “take me to the scoreboard”.</p>
+      </div>
+      <footer>
+        <span id="voice-coverage">Historical IPL archive · Replay cutoff active</span>
+        <a href="https://cricsheet.org/" rel="noreferrer" target="_blank">Data from cricsheet.org ↗</a>
+      </footer>
+    </section>
+
     <!-- PAGE 1: WELCOME -->
-    <section id="page-welcome" class="stage" aria-label="Welcome">
+    <section id="page-welcome" class="stage" aria-label="Welcome" hidden>
       <div class="welcome-card">
         <div class="welcome-glow" aria-hidden="true"></div>
         <span class="flag"><i></i>Historical IPL Replay</span>
@@ -161,8 +191,8 @@
                   <div id="heard"></div>
                 </div>
                 <select id="speaker" aria-label="Speaking voice">
+                  <option value="vikram" selected>Vikram</option>
                   <option value="vidhita">Vidhita</option>
-                  <option value="vikram">Vikram</option>
                 </select>
                 <button id="mute" class="icon" aria-pressed="false" aria-label="Mute spoken answers" title="Mute spoken answers" data-icon="sound"></button>
                 <button id="mark-fact" class="small outline" title="Mark key fact heard (F)" hidden>Heard it</button>

@@ -27,6 +27,15 @@ class Playback(BaseModel):
     snapshotId: str = Field(min_length=1, max_length=128)
 
 
+class Greeting(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    voice: Literal["vidhita", "vikram"] = "vikram"
+    phrase: Literal["hi_there"] = "hi_there"
+
+
+_GREET_PHRASES = {"hi_there": "Hi there!"}
+
+
 # Limit paid requests on each hosted worker. Account limits still apply across workers.
 _usage = {}
 _usage_lock = threading.Lock()
@@ -41,7 +50,7 @@ def require_desk(request: Request):
             or request.headers.get("sec-fetch-site", "same-origin") != "same-origin"):
         raise HTTPException(403, "Use voice from the replay desk.")
 
-    if hosted and request.url.path in {"/speech/session", "/speech/audio"}:
+    if hosted and request.url.path in {"/speech/session", "/speech/audio", "/speech/greet"}:
         # Vercel sets this header at the edge. Retain only recent request times in memory.
         address = request.headers.get("x-vercel-forwarded-for") or request.client.host
         key = (address, request.url.path)
@@ -65,12 +74,24 @@ def config():
     ))
 
 
+def voice_id_for(name: Literal["vidhita", "vikram"]) -> str:
+    key, _, default_voice = config()
+    if name == "vikram":
+        local = dotenv_values(ENV_PATH, interpolate=False)
+        vikram = (os.getenv("ELEVENLABS_VIKRAM_ID") or local.get("ELEVENLABS_VIKRAM_ID") or "").strip()
+        if not vikram:
+            raise HTTPException(503, "Vikram is unavailable. Choose Vidhita.")
+        return vikram
+    return default_voice
+
+
 class Speech:
     def __init__(self, is_current):
         self.is_current = is_current
         self.http = httpx.Client(base_url="https://api.elevenlabs.io", timeout=6.0)
         self.lock = threading.Lock()
         self.pending = None
+        self._greet_cache: dict[tuple[str, str], bytes] = {}
 
     def _send(self, method, path, key, *, stream=False, **kwargs):
         if not key:
@@ -125,12 +146,8 @@ class Speech:
             self.pending = None
         if time.time() > expiry or not self.is_current(snapshot):
             raise HTTPException(409, "Replay moved.")
-        key, _, voice = config()
-        if payload.voice == "vikram":
-            voice = (os.getenv("ELEVENLABS_VIKRAM_ID") or
-                     dotenv_values(ENV_PATH, interpolate=False).get("ELEVENLABS_VIKRAM_ID") or "").strip()
-            if not voice:
-                raise HTTPException(503, "Vikram is unavailable. Choose Vidhita.")
+        key, _, _ = config()
+        voice = voice_id_for(payload.voice)
         audio = self._send("POST", f"/v1/text-to-speech/{voice}/stream", key, stream=True,
                            params={"output_format": "pcm_24000"},
                            json={"text": line, "model_id": "eleven_flash_v2_5",
@@ -150,3 +167,28 @@ class Speech:
 
         return StreamingResponse(chunks(), media_type="audio/pcm", headers=NO_STORE,
                                  background=BackgroundTask(audio.close))
+
+    def greet(self, payload: Greeting):
+        """Serve a cached, allowlisted wake reply as 24 kHz PCM (no arbitrary text)."""
+        cache_key = (payload.voice, payload.phrase)
+        with self.lock:
+            cached = self._greet_cache.get(cache_key)
+        if cached:
+            return Response(cached, media_type="audio/pcm", headers=NO_STORE)
+        key, _, _ = config()
+        voice = voice_id_for(payload.voice)
+        audio = self._send("POST", f"/v1/text-to-speech/{voice}/stream", key, stream=True,
+                           params={"output_format": "pcm_24000"},
+                           json={"text": _GREET_PHRASES[payload.phrase], "model_id": "eleven_flash_v2_5",
+                                 "language_code": "en", "voice_settings": {"speed": 1.05}})
+        try:
+            if not audio.headers.get("content-type", "").startswith(("audio/", "application/octet-stream")):
+                raise HTTPException(502, "No audio.")
+            data = audio.read()
+        finally:
+            audio.close()
+        if not data or len(data) % 2:
+            raise HTTPException(502, "Incomplete greeting audio.")
+        with self.lock:
+            self._greet_cache[cache_key] = data
+        return Response(data, media_type="audio/pcm", headers=NO_STORE)

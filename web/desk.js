@@ -1,6 +1,7 @@
 import {bindVoice,deskFetch} from "./voice.js";
 
-// Third Mic · 3-page IPL Replay Desk (Welcome -> Match Search -> Replay Desk).
+// Third Mic · Voice-First IPL Assistant with optional 3-page Replay Desk.
+// Default landing view is the minimal Voice Stage; "take me to the scoreboard" opens Page 3.
 // The server owns the replay cursor, zero-leakage state, and historical evidence.
 const $ = id => document.getElementById(id);
 const icons = {
@@ -54,7 +55,7 @@ const SEARCH_ALIASES = {
 };
 const NOISE_WORDS = new Set(["vs","v","versus","and","at","on","in","the","match"]);
 
-let matches = [], catalogReady = false, currentPage = "welcome";
+let matches = [], catalogReady = false, currentPage = "voice";
 let filteredMatches = [], selectedMatchId = null, activeResultIdx = -1;
 let current, teamHistory = null, answer, lastAsk, mode = "replay", timer, busy = false, speed = 1, serial = 0, request;
 let navigation = new AbortController();
@@ -117,35 +118,39 @@ async function tick() {
   if(timer) timer=setTimeout(tick,2400/speed);
 }
 
-// ── 3-PAGE ROUTING ───────────────────────────────────────────────────────────
+// ── PAGE ROUTING (voice default + welcome/search/desk) ───────────────────────
 function setPage(page, pushHash=true, matchId=null) {
   navigation.abort();
   navigation = new AbortController();
   busy = false;
-  voice.cancel();
-  text("heard","");
+  if(page !== "desk" && page !== "voice") voice.cancel();
+  if(page !== "desk") stop();
+  if(page !== "desk" && page !== "voice") cancel();
   currentPage = page;
-  stop();
-  if(page !== "desk") cancel();
   $("banner").hidden = true;
+  if($("page-voice")) $("page-voice").hidden = page !== "voice";
   $("page-welcome").hidden = page !== "welcome";
   $("page-search").hidden = page !== "search";
   $("page-desk").hidden = page !== "desk";
   $("keys").hidden = page !== "desk";
+  if($("nav-voice")) $("nav-voice").hidden = page === "voice";
 
   const back = $("nav-back");
-  if(page === "welcome"){
+  if(page === "voice"){
     back.hidden = true;
+  } else if(page === "welcome"){
+    back.hidden = false;
+    text("nav-back","← Voice");
   } else if(page === "search"){
     back.hidden = false;
-    text("nav-back","← Welcome");
+    text("nav-back","← Voice");
   } else {
     back.hidden = false;
     text("nav-back","← Change match");
   }
 
-  const active = page === "welcome" ? $("page-welcome") : page === "search" ? $("page-search") : $("page-desk");
-  if(pushHash){
+  const active = page === "voice" ? $("page-voice") : page === "welcome" ? $("page-welcome") : page === "search" ? $("page-search") : $("page-desk");
+  if(pushHash && active){
     active.classList.remove("stage-in");
     void active.offsetWidth;
     active.classList.add("stage-in");
@@ -157,6 +162,25 @@ function setPage(page, pushHash=true, matchId=null) {
   }
 }
 
+async function ensureActiveState() {
+  if(current) return current;
+  try {
+    const data = await api("/replay/state");
+    current = data;
+    selectedMatchId = data.replay.match_id;
+    updateStageMeta();
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function updateStageMeta() {
+  if(!$("stage-match") || !current) return;
+  const {match:m, replay:r} = current;
+  text("stage-match", m.bowl+" v "+m.bat+" · "+dateFmt(m.date)+" · "+r.overs_notation+" ov ("+r.runs+"/"+r.wickets+")");
+}
+
 async function ensureCatalog() {
   if(catalogReady) return true;
   try {
@@ -164,6 +188,7 @@ async function ensureCatalog() {
     matches = list.matches;
     catalogReady = true;
     const summary = list.total.toLocaleString("en-US")+" eligible chases · IPL 2008–2026";
+    if($("voice-coverage")) text("voice-coverage", summary);
     text("welcome-coverage", summary);
     text("search-coverage", summary);
     text("coverage", summary);
@@ -373,6 +398,7 @@ function render() {
   $("prev").disabled = r.cursor === 0;
   $("play").disabled = $("next").disabled = r.is_innings_complete;
   text("rate","CRR "+(r.legal_balls_bowled ? (6*r.runs/r.legal_balls_bowled).toFixed(2) : "—"));
+  updateStageMeta();
   drawChart(card.play);
   html("deliveries", deliveryList(card.play.slice(-3)));
   text("pin-count", saved.length);
@@ -462,7 +488,11 @@ const prompts = {
   chase_history:"Has anyone won from here?", head_to_head:"Head to head", recent:"Last six",
   venue:"Venue history", player_statistics:"Player stats", match_player:"Match figures",
   batter:"Batter figures", bowler:"Bowler figures", situation:"Match equation",
-  chase_winners:"Who did it?", prior_finish:"How did he finish?", closing_line:"Give me a closing line"
+  chase_winners:"Who did it?", prior_finish:"How did he finish?", closing_line:"Give me a closing line",
+  find_matches:"Find match", select_match:"Match loaded", team_history:"Team history",
+  read_evidence:"Source matches", navigate:"Opening view", replay_control:"Replay",
+  set_scope:"Scope", set_voice:"Voice", repeat_last:"Repeat", save_line:"Saved",
+  read_saved:"Saved lines", sleep_voice:"Standing by"
 };
 function isWinnerQuestion(input) {
   const q = input.toLowerCase().replace(/[,.?!]/g,"").replace(/\s+/g," ").trim()
@@ -527,10 +557,18 @@ async function query(payload,auto=false,label="") {
   $("ask").setAttribute("aria-busy","true");
   try {
     const data = await api("/stats/query", body, request.signal);
-    if(turnId !== (auto ? "__auto_"+serial : String(serial)) || data.turnId !== turnId || data.snapshotId !== current.replay.snapshot_id) return;
+    if(turnId !== (auto ? "__auto_"+serial : String(serial)) || data.turnId !== turnId) return;
+    if(data.details?.loadedReplay){
+      await applyLoadedReplay(data.details.loadedReplay);
+    } else if(data.snapshotId !== current.replay.snapshot_id){
+      return;
+    }
     if(data.status === "stale") return move("state");
-    if(!auto && data.status === "ok" && !["prior_finish","chase_winners"].includes(data.intent)) lastAsk = {intent:data.intent, ...(data.details?.query || {})};
-    show(data, auto ? "Suggested line" : label || prompts[data.intent] || "Third Mic");
+    if(!auto && data.status === "ok" && !["prior_finish","chase_winners","navigate","replay_control","set_scope","set_voice","save_line","read_saved","sleep_voice","repeat_last","read_evidence"].includes(data.intent)) lastAsk = {intent:data.intent, ...(data.details?.query || {})};
+    const visible = data.details?.loadedReplay ? {...data, details:{...data.details}} : data;
+    if(visible.details?.loadedReplay) delete visible.details.loadedReplay;
+    show(visible, auto ? "Suggested line" : label || prompts[data.intent] || "Third Mic");
+    if(data.details?.action) await handleVoiceAction(data.details.action, visible);
   } catch(e) {
     if(e.name !== "AbortError" && turnId === (auto ? "__auto_"+serial : String(serial))) showError(e.message);
   } finally {
@@ -539,11 +577,69 @@ async function query(payload,auto=false,label="") {
 }
 
 function startTurn() {
-  if(currentPage!=="desk"||!current||busy||$("desk-content").hidden) return;
+  if((currentPage!=="desk" && currentPage!=="voice")||!current||busy) return;
+  if(currentPage==="desk" && $("desk-content").hidden) return;
   stop();
   if($("ask").hasAttribute("aria-busy")) interrupt();
   const r=current.replay;
   return {id:r.snapshot_id,turnId:String(++serial),at:current.match.bat+" · "+r.overs_notation};
+}
+async function applyLoadedReplay(data) {
+  const prevId = current?.replay?.match_id;
+  current = data;
+  selectedMatchId = data.replay.match_id;
+  updateStageMeta();
+  if(data.replay.match_id !== prevId || !teamHistory){
+    teamHistory = await api("/matches/"+data.replay.match_id+"/team-history").catch(()=>null);
+  }
+  if(!$("desk-content").hidden || currentPage === "desk"){
+    $("loader").hidden = true;
+    $("desk-content").hidden = false;
+    render();
+    renderTeamHistory();
+  }
+}
+async function showDeskCurrent(pushHash=true) {
+  if(!current) await ensureActiveState();
+  if(!current) return openDeskForMatch(1359487, pushHash);
+  const id = current.replay.match_id;
+  setPage("desk", pushHash, id);
+  const ok = await ensureCatalog();
+  if(!ok) return;
+  if(!teamHistory || teamHistory.matchId !== id){
+    teamHistory = await api("/matches/"+id+"/team-history").catch(()=>null);
+  }
+  $("loader").hidden = true;
+  $("desk-content").hidden = false;
+  const savedAnswer = answer;
+  render();
+  renderTeamHistory();
+  if(savedAnswer) show(savedAnswer, prompts[savedAnswer.intent] || "Third Mic");
+  else query({intent:current.replay.is_innings_complete ? "closing_line" : "chase_history"}, true);
+}
+async function handleVoiceAction(action, result) {
+  if(!action) return;
+  if(action.type === "navigate"){
+    if(action.view === "voice") setPage("voice");
+    else if(action.view === "search"){ setPage("search"); await ensureCatalog(); $("match-search-input").focus(); }
+    else {
+      await showDeskCurrent(true);
+      if(action.view === "scorecard") scorecard();
+      else if(action.view === "evidence" && answer?.sourceMatchIds?.length) evidence(answer);
+    }
+  } else if(action.type === "play"){
+    if(currentPage === "desk") autoplay();
+  } else if(action.type === "pause"){
+    stop();
+  } else if(action.type === "set_scope"){
+    setMode(action.scope);
+  } else if(action.type === "save_line"){
+    if(answer?.status === "ok" && current) pin();
+  } else if(action.type === "read_saved"){
+    const summary = saved.length ? saved.slice(0,3).map(item=>item.answer.line).join(" ") : "No saved lines yet.";
+    if($("stage-caption")) text("stage-caption", summary);
+    if(currentPage === "desk") $("saved").click();
+  }
 }
 async function voiceLookup(tool,snapshot,signal,transcript) {
   const r=current.replay;
@@ -555,12 +651,18 @@ async function voiceLookup(tool,snapshot,signal,transcript) {
   }
   if(transcript) body.transcript = transcript;
   const data=await api("/speech/lookup",body,signal);
-  if(signal.aborted||snapshot.id!==current.replay.snapshot_id||data.snapshotId!==snapshot.id||
-      data.turnId!==snapshot.turnId||String(serial)!==snapshot.turnId) return;
+  if(signal.aborted||data.turnId!==snapshot.turnId||String(serial)!==snapshot.turnId) return;
+  if(data.details?.loadedReplay){
+    await applyLoadedReplay(data.details.loadedReplay);
+  } else if(snapshot.id!==current.replay.snapshot_id||data.snapshotId!==snapshot.id){
+    return;
+  }
   if(data.status==="stale"){move("state");return}
-  if(data.status==="ok"&&!["prior_finish","chase_winners"].includes(data.intent)) lastAsk={intent:data.intent, ...(data.details?.query || {})};
+  if(data.status==="ok"&&!["prior_finish","chase_winners","navigate","replay_control","set_scope","set_voice","save_line","read_saved","sleep_voice","repeat_last","read_evidence"].includes(data.intent)) lastAsk={intent:data.intent, ...(data.details?.query || {})};
   const {ticket,...visible}=data;
-  show(visible,"Voice · "+(prompts[data.intent]||"Replay"));
+  if(visible.details?.loadedReplay) delete visible.details.loadedReplay;
+  if(currentPage==="desk") show(visible,"Voice · "+(prompts[data.intent]||"Replay"));
+  else answer = visible;
   return data;
 }
 function trialHistory(trials) {
@@ -571,7 +673,15 @@ function trialHistory(trials) {
     (t.sources?.length?'<details><summary>Sources ('+t.sources.length+')</summary>'+esc(t.sources.join(", "))+'</details>':"")+'</div>');
   modal("Voice trials","<p>Press F as you hear the key fact. Times start at mic release. Check accuracy against sources separately. These trials clear on reload.</p>"+(rows.join("")||"<p>No trials yet.</p>"));
 }
-const voice=bindVoice({begin:startTurn,lookup:voiceLookup,isWinnerQuestion,showTrials:trialHistory,icon:svg});
+const voice=bindVoice({
+  begin:startTurn,
+  lookup:voiceLookup,
+  isWinnerQuestion,
+  showTrials:trialHistory,
+  icon:svg,
+  onAction:handleVoiceAction,
+  onStep:delta=>move("step",{delta}),
+});
 function modal(title,content) {
   voice.cancel();
   stop();
@@ -646,14 +756,16 @@ function examples() {
 }
 
 // ── WIRE EVENTS ──────────────────────────────────────────────────────────────
-$("brand-home").onclick = () => setPage("welcome");
+$("brand-home").onclick = () => setPage("voice");
+if($("nav-voice")) $("nav-voice").onclick = () => setPage("voice");
+if($("btn-open-desk")) $("btn-open-desk").onclick = () => showDeskCurrent(true);
 $("nav-back").onclick = async () => {
   if(currentPage === "desk"){
     setPage("search");
     await ensureCatalog();
     $("match-search-input").focus();
   } else {
-    setPage("welcome");
+    setPage("voice");
   }
 };
 $("btn-proceed").onclick = async () => {
@@ -754,8 +866,9 @@ $("close").onclick = () => $("modal").close();
 $("modal").onclick = e => {if(e.target === $("modal")) $("modal").close()};
 
 document.addEventListener("keydown", e => {
-  if($("modal").open || currentPage !== "desk" || $("desk-content").hidden || !current || e.ctrlKey || e.altKey || e.metaKey) return;
-  if(e.key === "Escape"){interrupt(); return}
+  if($("modal").open || e.ctrlKey || e.altKey || e.metaKey) return;
+  if(e.key === "Escape" && (currentPage === "desk" || currentPage === "voice")){interrupt(); return}
+  if(currentPage !== "desk" || $("desk-content").hidden || !current) return;
   if(e.target.matches("input,select,textarea")) return;
   if(e.key === " " && e.target.tagName === "BUTTON") return;
   const action = {ArrowRight:"next", ArrowLeft:"prev", p:"play", r:"reset"}[e.key];
@@ -768,7 +881,7 @@ window.addEventListener("popstate", () => {
 });
 
 async function routeFromHash(push=false) {
-  const hash = location.hash || "#welcome";
+  const hash = location.hash || "#voice";
   if(hash.startsWith("#desk/")){
     const id = Number(hash.slice(6));
     if(id){
@@ -783,8 +896,13 @@ async function routeFromHash(push=false) {
     $("match-search-input").focus();
     return;
   }
-  setPage("welcome", push);
-  ensureCatalog();
+  if(hash === "#welcome"){
+    setPage("welcome", push);
+    ensureCatalog();
+    return;
+  }
+  setPage("voice", push);
+  await Promise.all([ensureActiveState(), ensureCatalog()]);
 }
 
 routeFromHash(false);

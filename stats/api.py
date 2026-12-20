@@ -28,12 +28,21 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from speech import service as speech_service
-from speech.service import Playback, Speech, require_desk
+from speech.service import Greeting, Playback, Speech, require_desk
 
 from .loader import IPLArchive, load_archive
 
 from .console import match_catalog, scorecard, team_head_to_head
-from .engine import Discipline, Phase, Scope, StructuredQuery, execute_structured_query
+from .engine import (
+    Discipline,
+    Phase,
+    Scope,
+    StructuredQuery,
+    ball_update_line,
+    compact_source_labels,
+    execute_structured_query,
+    match_orientation_line,
+)
 from .models import ReplayState, StatsRequest, StatsResponse
 from .names import SPOKEN_ALIASES, display_player_name, resolve_team, resolve_venue, spoken_player_name
 from .parser import parse_question
@@ -225,6 +234,24 @@ class _ServiceState:
         }
 
 
+_VOICE_CONTROL_INTENTS = frozenset(
+    {
+        "find_matches",
+        "select_match",
+        "team_history",
+        "read_evidence",
+        "navigate",
+        "replay_control",
+        "set_scope",
+        "set_voice",
+        "repeat_last",
+        "save_line",
+        "read_saved",
+        "sleep_voice",
+    }
+)
+
+
 def _merge_explicit_tool_params(base: StructuredQuery, payload: StatsQueryPayload) -> StructuredQuery:
     """Layer explicit structured parameters from a voice tool or API caller onto a parsed query."""
     data = asdict(base)
@@ -284,6 +311,9 @@ def _resolve_request(session: ReplaySession, payload: StatsQueryPayload) -> tupl
             bowler=state.bowler,
             context=session.query_context,
         )
+        # Deterministic voice-first commands bypass stale cloud tool defaults (e.g. clarify / current_match).
+        if parsed.intent in _VOICE_CONTROL_INTENTS:
+            return parsed, False
         has_struct = any(
             v is not None
             for v in (
@@ -295,6 +325,9 @@ def _resolve_request(session: ReplaySession, payload: StatsQueryPayload) -> tupl
         )
         if has_struct:
             merged = _merge_explicit_tool_params(parsed, payload)
+            # Never let a cloud tool's scope='current_match' override an explicit historical phrase ("prior to this match").
+            if parsed.intent == "player_statistics" and parsed.scope == "replay" and merged.scope == "current_match":
+                merged = StructuredQuery(**{**asdict(merged), "scope": "replay"})
             if parsed.intent in {"clarify", "cue"} and payload.intent and payload.intent not in {"auto", "clarify", "repeat", "cue"}:
                 merged = StructuredQuery(**{**asdict(merged), "intent": payload.intent})
             elif parsed.intent == "situation" and payload.intent == "head_to_head" and payload.batter and payload.bowler:
@@ -416,7 +449,7 @@ def _isolate_replays(app: FastAPI, root: _ServiceState, speech: Speech, secret: 
 
         voice = copy(speech)
         voice.pending = tuple(pending) if pending else None
-        voice.is_current = session.verify_snapshot
+        voice.is_current = lambda snap: desk.session.verify_snapshot(snap)
         request.state.desk = desk
         request.state.voice = voice
         response = await call_next(request)
@@ -548,38 +581,53 @@ def create_app(
             _archive, session = service.ensure_loaded()
             return service.replay_payload(session)
 
+    def _load_match(
+        service: _ServiceState,
+        match_id: int,
+        *,
+        open_last_two_overs: bool = False,
+        notation: str | None = None,
+        cursor: int | None = None,
+    ) -> ReplaySession:
+        archive, _ = service.ensure_loaded()
+        if match_id not in service.catalog:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Match {match_id} not found or lacks standard two innings.",
+            )
+        try:
+            candidate = ReplaySession(archive)
+            candidate.load_match(match_id, cursor=cursor or 0)
+            if notation is not None:
+                candidate.seek_to_notation(notation)
+            elif cursor is None and open_last_two_overs:
+                if match_id == 1359487:
+                    candidate.seek_to_notation("19.1")
+                elif match_id == 1304086:
+                    candidate.seek_to_notation("19.0")
+                else:
+                    inn2 = archive.get_innings_deliveries(match_id, innings=2)
+                    max_legal = inn2[-1].legal_ball_number if inn2 else 0
+                    open_over = max(0, (max_legal - 1) // 6 - 1)
+                    if open_over > 0:
+                        candidate.seek_to_notation(f"{open_over}.0")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        service.session = candidate
+        service._prepare_chase_cache(candidate)
+        return candidate
+
     @app.post("/replay/load")
     def load_replay_match(request: Request, payload: LoadMatchPayload) -> dict[str, Any]:
         service = active_desk(request)
         with service.lock:
-            archive, session = service.ensure_loaded()
-            if payload.matchId not in service.catalog:
-                raise HTTPException(
-                    status_code=404,
-                    detail=f"Match {payload.matchId} not found or lacks standard two innings.",
-                )
-            try:
-                candidate = ReplaySession(archive)
-                candidate.load_match(payload.matchId, cursor=payload.cursor or 0)
-                if payload.notation is not None:
-                    candidate.seek_to_notation(payload.notation)
-                elif payload.cursor is None and payload.openLastTwoOvers:
-                    if payload.matchId == 1359487:
-                        candidate.seek_to_notation("19.1")
-                    elif payload.matchId == 1304086:
-                        candidate.seek_to_notation("19.0")
-                    else:
-                        inn2 = archive.get_innings_deliveries(payload.matchId, innings=2)
-                        max_legal = inn2[-1].legal_ball_number if inn2 else 0
-                        open_over = max(0, (max_legal - 1) // 6 - 1)
-                        # Open two overs before the finish while hiding final balls & outcome.
-                        if open_over > 0:
-                            candidate.seek_to_notation(f"{open_over}.0")
-                session = service.session = candidate
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-            service._prepare_chase_cache(session)
+            session = _load_match(
+                service,
+                payload.matchId,
+                open_last_two_overs=payload.openLastTwoOvers,
+                notation=payload.notation,
+                cursor=payload.cursor,
+            )
             return service.replay_payload(session)
 
     @app.post("/replay/step")
@@ -684,14 +732,80 @@ def create_app(
                     service.catalog,
                     auto_orient_h2h=auto_orient,
                 )
-                # Update conversational memory only for successful non-reference follow-ups.
-                if (
+                # Execute match loads and replay moves inline so the spoken orientation and ticket share one snapshot.
+                action = response.details.get("action") if isinstance(response.details, dict) else None
+                if isinstance(action, dict) and action.get("type") == "load_match":
+                    session = _load_match(
+                        service,
+                        int(action["matchId"]),
+                        open_last_two_overs=bool(action.get("openLastTwoOvers", True)),
+                    )
+                    new_state = session.state()
+                    line = match_orientation_line(session, service.catalog)
+                    details = dict(response.details)
+                    details.pop("pendingMatches", None)
+                    details["loadedReplay"] = service.replay_payload(session)
+                    response = StatsResponse(
+                        turn_id=response.turn_id,
+                        snapshot_id=new_state.snapshot_id,
+                        intent="select_match",
+                        status="ok",
+                        line=line,
+                        source_match_ids=[new_state.match_id],
+                        details=details,
+                    )
+                    session.set_query_context({"last_line": line[:220]})
+                    # Refresh hosted ticket binding after replacing desk.session.
+                elif isinstance(action, dict) and action.get("type") in {"next", "prev", "seek", "reset"}:
+                    cmd = str(action["type"])
+                    try:
+                        if cmd == "next":
+                            session.step(1)
+                        elif cmd == "prev":
+                            session.step(-1)
+                        elif cmd == "reset":
+                            session.seek_to_cursor(0)
+                        elif cmd == "seek" and action.get("notation"):
+                            session.seek_to_notation(str(action["notation"]))
+                        service._prepare_chase_cache(session)
+                        new_state = session.state()
+                        line = ball_update_line(session, action=cmd)
+                        details = dict(response.details)
+                        details["loadedReplay"] = service.replay_payload(session)
+                        response = StatsResponse(
+                            turn_id=response.turn_id,
+                            snapshot_id=new_state.snapshot_id,
+                            intent="replay_control",
+                            status="ok",
+                            line=line,
+                            source_match_ids=[new_state.match_id],
+                            details=details,
+                        )
+                    except ValueError as exc:
+                        response = StatsResponse(
+                            turn_id=response.turn_id,
+                            snapshot_id=session.snapshot_id,
+                            intent="replay_control",
+                            status="no_data",
+                            line=str(exc),
+                        )
+                elif response.intent in {"find_matches", "select_match"} and response.details.get("pendingMatches"):
+                    prev_ctx = dict(session.query_context or {})
+                    prev_ctx["pending_matches"] = response.details["pendingMatches"][:5]
+                    prev_ctx["last_line"] = response.line[:220]
+                    session.set_query_context(prev_ctx)
+                elif (
                     response.status == "ok"
-                    and response.intent not in {"prior_finish", "chase_winners", "closing_line"}
-                    and response.details.get("query")
+                    and response.intent not in {"prior_finish", "chase_winners", "closing_line", "repeat_last", "read_evidence", "navigate", "set_scope", "set_voice", "save_line", "read_saved", "sleep_voice"}
                     and not payload.turnId.startswith("__auto")
                 ):
-                    session.set_query_context(response.details["query"])
+                    new_ctx = dict(response.details.get("query") or (session.query_context or {}))
+                    new_ctx.pop("pending_matches", None)
+                    new_ctx["last_line"] = response.line[:220]
+                    if response.source_match_ids:
+                        new_ctx["last_sources"] = compact_source_labels(response, service.catalog, limit=5)
+                        new_ctx["last_source_count"] = len(response.source_match_ids)
+                    session.set_query_context(new_ctx)
 
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
         out = response.to_contract_dict()
@@ -702,10 +816,16 @@ def create_app(
     @app.get("/speech/status")
     def voice_status(response: Response):
         response.headers["Cache-Control"] = "no-store"
-        return {"configured": all(speech_service.config())}
+        env_local = speech_service.dotenv_values(speech_service.ENV_PATH, interpolate=False)
+        vikram = (os.getenv("ELEVENLABS_VIKRAM_ID") or env_local.get("ELEVENLABS_VIKRAM_ID") or "").strip()
+        return {"configured": all(speech_service.config()), "vikramAvailable": bool(vikram)}
 
     voice = APIRouter(prefix="/speech", dependencies=[Depends(require_desk)])
     voice.post("/session")(speech.connect)
+
+    @voice.post("/greet")
+    def greet_voice(payload: Greeting):
+        return speech.greet(payload)
 
     @voice.post("/audio")
     def play_audio(request: Request, payload: Playback):
