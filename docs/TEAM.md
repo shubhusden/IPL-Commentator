@@ -1,6 +1,6 @@
 # Two laptops, one build
 
-**Codex coordinates the build and owns speech. Antigravity owns the replay, stats and console. The human decides scope and resolves trade-offs.** This checkpoint covers planning only. Start implementation when the user assigns it.
+**Current assignment, 09:58 IST.** Codex is implementing the first non-voice build including replay, stats and console. Speech is on hold. Antigravity should read [C-002](handoff/CODEX.md) before editing these paths. The table below is the intended split after the initial handoff.
 
 | Owner | Owns | First deliverable once authorized |
 | --- | --- | --- |
