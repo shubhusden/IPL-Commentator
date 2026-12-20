@@ -32,7 +32,7 @@ async function post(path, body, signal) {
   return response;
 }
 
-export function bindVoice({begin,lookup,isWinnerQuestion,showTrials,icon,onAction,onStep}) {
+export function bindVoice({begin,lookup,isWinnerQuestion,showTrials,icon,onAction,onStep,vikramControls}) {
   let active, muted=false, held=false, configured, vikramAvailable=true;
   let wakeEnabled=false, handsFree=false, wakeRec=null, wakeRestart=null, greeting=null;
   let rearmTimer=null, cueCtx=null, silentTurns=0, uiState="idle";
@@ -632,10 +632,14 @@ export function bindVoice({begin,lookup,isWinnerQuestion,showTrials,icon,onActio
   // Bind headset media buttons for eyes-free control.
   if("mediaSession" in navigator){
     try {
-      navigator.mediaSession.setActionHandler("play", () => armOrToggle());
-      navigator.mediaSession.setActionHandler("pause", () => cancel({keepWake: wakeEnabled}));
-      navigator.mediaSession.setActionHandler("nexttrack", () => onStep?.(1));
-      navigator.mediaSession.setActionHandler("previoustrack", () => onStep?.(-1));
+      const route = (action, primary, desk) => navigator.mediaSession.setActionHandler(action, () => {
+        const vikram = vikramControls?.();
+        return vikram ? primary(vikram) : desk();
+      });
+      route("play", v => v.play(), armOrToggle);
+      route("pause", v => v.stop(), () => cancel({keepWake: wakeEnabled}));
+      route("nexttrack", v => v.sendTurn("Vikram next ball"), () => onStep?.(1));
+      route("previoustrack", v => v.sendTurn("Vikram previous ball"), () => onStep?.(-1));
     } catch {}
   }
 

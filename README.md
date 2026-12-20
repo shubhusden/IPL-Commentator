@@ -18,7 +18,14 @@ These are historical counts from the supplied archive. They compare exact runs n
 
 ## Try a voice question
 
-Select **Proceed**, pick **GT v KKR · 9 April 2023** and select **Enter**. Tap **Talk**, allow microphone access and wait for **Listening**. Ask “Has anyone won from here?” and tap **Send**. Open **7 source matches** to check the answer.
+Use a headset in desktop Chrome. Press **Space**, grant microphone permission if prompted, and wait for the spoken introduction. Say **“Hello Vikram”**, then “Take me to GT versus KKR 2023”. Pick a date if asked. Say “Go to over 19 point 1”, “Has anyone won from here?” and “Sources”.
+
+- Say “Auto cues on” to hear a short fact after each “Next ball”. Say “Auto cues off” to return to score updates only. Try “This partnership”, “Matchup”, “How many catches has Dhoni taken?” and “Who won the Orange Cap in 2017?”.
+- Say “Stop” during playback or press **Escape**. Say “Repeat”, “Previous ball”, “Switch match” or “Help”. Say “Microphone off” or press **Space** to release the mic. “Go to sleep” keeps browser wake recognition armed.
+- Replay history excludes the active date and later games. “Switch to archive” deliberately includes later results. Say “Back to replay” before resuming commentary.
+- Browser speech recognition may use the browser vendor's servers. If it fails, **Space** retries. When configured, **F8** opts into sending detected speech clips to ElevenLabs for transcription, which uses credits. In that mode, interrupt by speaking into the headset, then repeat your command after the tone. Sleep ends cloud capture.
+
+Vikram routes transcripts through the local cricket parser. FastAPI computes the answers from the supplied CSVs. Run `node --test web/tests/vikram.test.mjs` for simulated voice controls. The optional visual desk has a separate push-to-talk path.
 
 Browse 1,192 eligible IPL chases, step through deliveries, compare a chase to earlier matches, inspect the evidence and save lines in this tab. Voice uses ElevenAgents with Gemini 3.5 Flash Lite for question routing. FastAPI computes the answer from the IPL archive. ElevenLabs reads that exact line. The typed shortcuts work without an API key.
 
@@ -42,7 +49,7 @@ Open [the local console](http://127.0.0.1:8765/). Run `.\.venv\Scripts\python.ex
 
 The arrow keys step one delivery, **P** toggles replay, **R** resets, **/** focuses questions and **Escape** interrupts. Use the question mark in the input to see supported text shortcuts.
 
-### Ask by voice
+### Optional visual desk and hosted voices
 
 Use a headset and desktop Chrome. For a new installation, follow the [private agent setup](docs/CONTRACT.md#private-agent-setup). Put these values in an ignored `.env` at the repository root. Never commit credentials or put them in browser code.
 

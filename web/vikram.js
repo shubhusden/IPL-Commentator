@@ -38,9 +38,13 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
   let startWatchdog = null;
   let silentEndCount = 0;
   let noSpeechCount = 0;
-  let lastFinalText = "";
-  let lastFinalAt = 0;
   let turnCounter = 0;
+  let activeRequest = null;
+  let micGeneration = 0;
+  let autoCues = false;
+  let cloudSession = false;
+  let interruptMs = 0;
+  let finishSpeech = null;
 
   const orb = () => $("vikram-orb");
   const setState = (phase, label, detail = "") => {
@@ -77,7 +81,7 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
     if (btn) btn.setAttribute("aria-pressed", String(active));
     if (!label) return;
     if (!active) label.textContent = "Enable Mic";
-    else if (sttMode === "scribe") label.textContent = recording ? "Send Voice" : "Speak Now";
+    else if (sttMode === "scribe") label.textContent = "Cloud mic on · Disable";
     else label.textContent = "Mic On · Listening";
   };
 
@@ -152,9 +156,13 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
       const pct = Math.min(100, Math.round(rms * 340));
       if (fill) fill.style.width = `${pct}%`;
 
-      // Simple silence auto-stop while recording for ElevenLabs Scribe mode.
+      // In headset mode, sustained speech can interrupt even without Web Speech.
       const dt = now - lastTick;
       lastTick = now;
+      if (cloudSession && speaking && micEnabled) {
+        interruptMs = rms > 0.06 ? interruptMs + Math.min(dt, 50) : 0;
+        if (interruptMs >= 220) interrupt();
+      }
       if (recording && mediaRecorder && mediaRecorder.state === "recording") {
         if (rms > 0.035) {
           recordHeardSpeech = true;
@@ -180,6 +188,7 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
     if (micStream && micStream.getAudioTracks().some(t => t.readyState === "live")) {
       return micStream;
     }
+    const generation = micGeneration;
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1,
@@ -188,7 +197,16 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
         autoGainControl: true,
       },
     });
+    if (generation !== micGeneration) {
+      stream.getTracks().forEach(t => t.stop());
+      return;
+    }
     micStream = stream;
+    stream.getAudioTracks?.()[0]?.addEventListener("ended", () => {
+      if (micStream !== stream) return;
+      disableMic();
+      speakBrowser("Microphone disconnected. Reconnect and press Space.");
+    });
     try {
       audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
       if (audioCtx.state === "suspended") await audioCtx.resume();
@@ -202,6 +220,8 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
   }
 
   function stopSpeaking() {
+    finishSpeech?.();
+    finishSpeech = null;
     activeAbort?.abort();
     activeAbort = null;
     try { activeAudioSrc?.stop(); } catch {}
@@ -262,7 +282,9 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
       utt.lang = voice?.lang || "en-IN";
       utt.rate = 1.04;
       utt.pitch = 1.0;
-      utt.onend = utt.onerror = () => resolve();
+      finishSpeech = resolve;
+      utt.onend = () => resolve();
+      utt.onerror = () => { if (finishSpeech === resolve) beep(180, 0.3); resolve(); };
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(utt);
     });
@@ -298,8 +320,8 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
 
   async function speakText(text, ticket, snapshotId) {
     stopSpeaking();
-    stopRecognition();
     stopScribeRecording(true);
+    interruptMs = 0;
     speaking = true;
     setState("speaking", "Vikram speaking…", null);
     $("vikram-stop").disabled = false;
@@ -317,37 +339,79 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
         await speakBrowser(text);
       }
     } finally {
-      if (activeAbort === controller) activeAbort = null;
+      if (activeAbort !== controller) return;
+      activeAbort = null;
+      finishSpeech = null;
       speaking = false;
       $("vikram-stop").disabled = true;
       if (micEnabled) {
-        if (sttMode === "browser") {
-          restartTimer = setTimeout(startRecognition, 260);
-        } else {
-          setMicUi(true);
-          setState(awake ? "idle" : "sleeping", awake ? "Ready · Tap orb or Speak Now" : 'Sleeping · Tap orb or say "Hello Vikram"', null);
-        }
+        setState(awake ? "listening" : "sleeping", awake ? "Listening…" : "Say Hello Vikram", null);
+        resumeListening();
       } else {
         setState(awake ? "idle" : "sleeping", awake ? "Ready · Tap Enable Mic or type below" : 'Sleeping · Tap Enable Mic & say "Hello Vikram"', null);
       }
     }
   }
 
+  function resumeListening() {
+    if (!micEnabled || speaking || activeRequest) return;
+    if (sttMode === "browser" && !rec) startRecognition();
+    if (cloudSession && !recording) {
+      clearTimeout(restartTimer);
+      restartTimer = setTimeout(startScribeRecording, 150);
+    }
+  }
+
+  function cancelRequest() {
+    activeRequest?.abort();
+    activeRequest = null;
+  }
+
+  function interrupt() {
+    cancelRequest();
+    stopSpeaking();
+    stopScribeRecording(true);
+    $("vikram-stop").disabled = true;
+    setState(awake ? "listening" : "sleeping", micEnabled ? "Listening…" : "Stopped", null);
+    beep(330);
+    resumeListening();
+  }
+
   async function sendTurn(transcript) {
     const clean = (transcript || "").trim();
     if (!clean) return;
+    const command = clean.toLowerCase().replace(/[.,!?]/g, "").replace(/^(?:(?:hello|hey) )?vikram /, "").trim();
+    if (/^(?:microphone off|mic off|turn off (?:the )?mic(?:rophone)?|mute)$/.test(command)) {
+      disableMic();
+      beep(220, 0.25);
+      return;
+    }
+    if (/^(?:stop|pause|cancel|quiet|hold on|stop talking|stop speaking)$/.test(command)) {
+      interrupt();
+      return;
+    }
     if (!awake && !WAKE_RE.test(clean)) {
       $("vikram-heard").textContent = `Heard (sleeping): "${clean}" — say "Hello Vikram" or tap the orb`;
+      resumeListening();
       return;
     }
 
+    cancelRequest();
     stopSpeaking();
+    if (/^(?:(?:turn )?(?:auto ?cues?|automatic cues?) (?:on|off)|(?:enable|disable) (?:auto ?cues?|automatic cues?))$/.test(command)) {
+      autoCues = /on$|^enable/.test(command);
+      return speakText(autoCues ? "Automatic cues on." : "Automatic cues off.");
+    }
+    const request = new AbortController();
+    activeRequest = request;
+    const timeout = setTimeout(() => request.abort(), 12000);
     setState("thinking", "Checking archive…", `Heard: "${clean}"`);
     $("vikram-stop").disabled = false;
 
     try {
       const res = await deskFetch("/voice/turn", {
         method: "POST",
+        signal: request.signal,
         cache: "no-store",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -355,18 +419,17 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
           text: clean,
           mode: getMode ? getMode() : "replay",
           awake,
+          autoCues,
           pendingMatchIds,
           lastSpoken,
           lastSources,
         }),
       });
-      if (!res.ok) {
-        const msg = "Could not reach the replay server.";
-        $("vikram-reply").textContent = msg;
-        await speakText(msg, null, null);
-        return;
-      }
+      if (!res.ok) throw new Error("Replay unavailable");
       const data = await res.json();
+      if (activeRequest !== request) return;
+      clearTimeout(timeout);
+      activeRequest = null;
       awake = Boolean(data.awake);
       pendingMatchIds = (data.pendingMatches || []).map(m => Number(m.matchId));
       if (!["stop", "repeat", "sources", "sleep"].includes(data.action)) {
@@ -391,40 +454,40 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
       if (data.action === "stop") {
         setState("listening", micEnabled ? "Listening…" : "Stopped", null);
         $("vikram-stop").disabled = true;
-        if (micEnabled && sttMode === "browser") restartTimer = setTimeout(startRecognition, 200);
+        resumeListening();
         return;
       }
-      await speakText(data.spoken || "", data.ticket, data.snapshotId);
+      if (!awake && cloudSession) disableMic();
+      return speakText(data.spoken || "", data.ticket, data.snapshotId);
     } catch {
-      const msg = "Something went wrong. Please say that again.";
+      if (activeRequest !== request) return;
+      activeRequest = null;
+      const msg = "Replay unavailable. Please try again.";
       $("vikram-reply").textContent = msg;
-      setState("error", "Error · Try again", null);
-      if (micEnabled && sttMode === "browser") restartTimer = setTimeout(startRecognition, 450);
+      return speakText(msg);
+    } finally {
+      clearTimeout(timeout);
     }
   }
 
   function failBrowserSpeech(reason, hint, showCopy = true) {
     stopRecognition();
-    if (sttConfigured && typeof MediaRecorder !== "undefined") {
-      sttMode = "scribe";
-      updateEngineLabel();
-      showHint("", false);
-      setMicUi(micEnabled);
-      setState("idle", "Switched to ElevenLabs voice capture · Tap orb or Speak Now", reason);
-      return true;
-    }
-    micEnabled = false;
-    stopMicStream();
-    setMicUi(false);
+    disableMic();
     setState("error", reason, "");
     showHint(hint, showCopy);
+    const fallback = sttConfigured && typeof MediaRecorder !== "undefined";
+    speakBrowser(reason + (fallback
+      ? " Press F8 to send speech clips to ElevenLabs for transcription. This uses credits. Or press Space to retry."
+      : " Check your microphone and connection. Press Space to retry."));
     return false;
   }
 
   async function startScribeRecording() {
-    if (speaking) stopSpeaking();
+    if (!micEnabled || !cloudSession || speaking || recording || activeRequest) return;
+    const generation = micGeneration;
     try {
       const stream = await ensureMicStream();
+      if (!stream || generation !== micGeneration || !cloudSession || speaking) return;
       if (typeof MediaRecorder === "undefined") {
         failBrowserSpeech(
           "Voice recording is unavailable in this browser.",
@@ -445,47 +508,41 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
       micEnabled = true;
       setMicUi(true);
       setState("recording", "Listening… speak now (stops automatically)", null);
-      beep(520, 0.06, 0.04);
 
       mr.ondataavailable = ev => {
         if (ev.data && ev.data.size > 0) recordChunks.push(ev.data);
       };
       mr.onstop = async () => {
+        if (generation !== micGeneration || !cloudSession || mediaRecorder) return;
         const chunks = recordChunks;
         recordChunks = [];
         recording = false;
         setMicUi(micEnabled);
-        if (!chunks.length) {
-          setState(awake ? "idle" : "sleeping", "Didn't hear anything. Tap Speak Now to try again.", null);
-          return;
-        }
         const blob = new Blob(chunks, { type: mr.mimeType || "audio/webm" });
-        if (blob.size < 600) {
-          setState(awake ? "idle" : "sleeping", "Clip was too short. Tap Speak Now and try again.", null);
+        if (!recordHeardSpeech || blob.size < 600) {
+          resumeListening();
           return;
         }
-        setState("thinking", "Transcribing voice…", null);
+        const request = new AbortController();
+        activeRequest = request;
+        const timeout = setTimeout(() => request.abort(), 12000);
         try {
           const res = await deskFetch("/speech/transcribe", {
-            method: "POST",
-            cache: "no-store",
-            headers: { "Content-Type": blob.type || "audio/webm" },
-            body: blob,
+            method:"POST", signal:request.signal, cache:"no-store",
+            headers:{"Content-Type":blob.type}, body:blob,
           });
-          if (!res.ok) {
-            setState("error", "Transcription failed. Try speaking again or type below.", null);
-            return;
-          }
+          if (!res.ok) throw new Error("Transcription unavailable");
           const data = await res.json();
-          const text = (data.text || "").trim();
-          if (!text) {
-            setState(awake ? "idle" : "sleeping", "Couldn't catch any words. Tap Speak Now again.", null);
-            return;
-          }
-          awake = true;
-          await sendTurn(text);
+          if (activeRequest !== request) return;
+          activeRequest = null;
+          if (!data.text?.trim()) return speakText("Please say that again.");
+          return sendTurn(data.text);
         } catch {
-          setState("error", "Could not transcribe audio. Try again or type below.", null);
+          if (activeRequest !== request) return;
+          disableMic();
+          speakBrowser("Transcription failed. Press F8 to retry or Space for browser voice.");
+        } finally {
+          clearTimeout(timeout);
         }
       };
       mr.start(150);
@@ -500,11 +557,12 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
           ? "No microphone found. Check your Windows audio input device."
           : err?.message || "Could not open microphone.";
       setState("error", msg, null);
+      speakBrowser(msg);
     }
   }
 
   function startRecognition() {
-    if (!micEnabled || speaking || sttMode !== "browser") return;
+    if (!micEnabled || sttMode !== "browser") return;
     if (!SpeechRec) {
       failBrowserSpeech(
         "This browser doesn't support built-in speech recognition.",
@@ -526,7 +584,7 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
     let sawStart = false;
     let sawFatal = false;
     startWatchdog = setTimeout(() => {
-      if (rec === instance && !sawStart && !sawFatal && micEnabled && !speaking) {
+      if (rec === instance && !sawStart && !sawFatal && micEnabled) {
         sawFatal = true;
         failBrowserSpeech(
           "This browser did not start voice recognition.",
@@ -564,38 +622,30 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
         else interim += res[0].transcript;
       }
       const trimmedInterim = interim.trim();
+      const heard = (finalChunk || interim).trim().replace(/[.?!,]/g, "");
+      // During playback accept only explicit interruptions, never the spoken answer.
+      const control = /^(?:(?:hello |hey )?vikram )?(?:stop(?: speaking| talking)?|pause|cancel|quiet|hold on|mic(?:rophone)? off|mute)$/i;
+      if (speaking && !control.test(heard)) return;
+      if (!finalChunk && control.test(heard)) {
+        if (speaking || activeRequest) interrupt();
+        return;
+      }
       if (trimmedInterim) {
         $("vikram-heard").textContent = awake
           ? `Listening: "${trimmedInterim}"`
           : `Hearing: "${trimmedInterim}"`;
       }
-      const cleaned = finalChunk.trim();
-      if (cleaned) {
-        const now = performance.now();
-        if (cleaned.toLowerCase() === lastFinalText.toLowerCase() && now - lastFinalAt < 1200) {
-          return;
-        }
-        lastFinalText = cleaned;
-        lastFinalAt = now;
-        sendTurn(cleaned);
-      }
+      // Two consecutive final results can legitimately both be "next ball".
+      if (finalChunk.trim()) sendTurn(finalChunk);
     };
     instance.onerror = ev => {
       const code = ev?.error || "";
-      if (code === "not-allowed") {
+      if (code === "not-allowed" || code === "audio-capture") {
         sawFatal = true;
-        micEnabled = false;
-        stopMicStream();
-        setMicUi(false);
-        setState("error", "Microphone permission denied. Allow mic access in your browser settings.", null);
-        return;
-      }
-      if (code === "audio-capture") {
-        sawFatal = true;
-        micEnabled = false;
-        stopMicStream();
-        setMicUi(false);
-        setState("error", "No microphone input detected. Check your Windows mic device and retry.", null);
+        disableMic();
+        const msg = code === "not-allowed" ? "Microphone permission denied." : "Check your microphone.";
+        setState("error", msg, null);
+        speakBrowser(msg + " Press Space to retry.");
         return;
       }
       if (code === "language-not-supported" && langIdx < LANG_FALLBACKS.length - 1) {
@@ -619,7 +669,8 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
       }
     };
     instance.onend = () => {
-      if (rec !== instance || sawFatal || !micEnabled || speaking) return;
+      if (rec !== instance || sawFatal || !micEnabled) return;
+      rec = null;
       const livedMs = performance.now() - startedAt;
       if (!sawStart && livedMs < 2000) {
         silentEndCount += 1;
@@ -645,13 +696,26 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
     }
   }
 
-  async function enableMic({ wake = false } = {}) {
+  async function enableMic({ wake = false, cloud = false } = {}) {
+    if (cloud && (!sttConfigured || typeof MediaRecorder === "undefined")) {
+      speakBrowser("Cloud transcription is unavailable. Press Space to try browser speech.");
+      return;
+    }
+    if (!cloud && !SpeechRec) {
+      failBrowserSpeech("Browser speech is unavailable.", "Use Chrome or Edge.");
+      return;
+    }
+    const generation = ++micGeneration;
+    cloudSession = cloud;
+    sttMode = cloud ? "scribe" : "browser";
+    updateEngineLabel();
     if (wake) awake = true;
     showHint("", false);
     silentEndCount = 0;
     noSpeechCount = 0;
     try {
       await ensureMicStream();
+      if (generation !== micGeneration) return;
     } catch (err) {
       micEnabled = false;
       stopMicStream();
@@ -663,7 +727,9 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
           : err?.name === "NotReadableError"
             ? "Microphone is busy in another app. Close it and try again."
             : err?.message || "Could not access microphone.";
+      if (generation !== micGeneration) return;
       setState("error", msg, null);
+      speakBrowser(msg + " Press Space to retry.");
       if (err?.name === "UnsupportedError") {
         showHint(`Open ${location.origin} in Google Chrome or Microsoft Edge to use your microphone.`, true);
       }
@@ -674,27 +740,18 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
     setMicUi(true);
     beep(wake ? 660 : 520, 0.06, 0.04);
 
-    if (sttMode === "scribe") {
-      await startScribeRecording();
-      return;
-    }
-    if (!SpeechRec) {
-      failBrowserSpeech(
-        "This browser doesn't support built-in speech recognition.",
-        `Open ${location.origin} in Google Chrome or Microsoft Edge for free hands-free voice, or add ELEVENLABS_API_KEY to .env.`,
-        true,
-      );
-      return;
-    }
-    setState(
-      awake ? "listening" : "sleeping",
-      awake ? "Listening… speak naturally" : 'Starting mic… say "Hello Vikram"',
-      "Watch the volume bar above move as you speak.",
-    );
-    startRecognition();
+    if (!cloud) startRecognition();
+    if (!micEnabled) return;
+    awake = wake || cloud;
+    const prompt = awake ? "Ask for two teams and a year, or say help." : "Say Hello Vikram, then ask for a match or say help.";
+    void speakText("IPL historical replay. " + prompt);
   }
 
   function disableMic() {
+    micGeneration++;
+    cloudSession = false;
+    cancelRequest();
+    awake = false;
     micEnabled = false;
     stopRecognition();
     stopScribeRecording(true);
@@ -705,53 +762,34 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
   }
 
   async function toggleMic() {
-    if (sttMode === "scribe") {
-      if (recording) stopScribeRecording(false);
-      else await startScribeRecording();
-      return;
-    }
-    if (micEnabled) disableMic();
+    if (micEnabled) { disableMic(); beep(220, 0.25); }
     else await enableMic();
   }
 
-  async function handleOrbClick() {
-    if (speaking) {
-      stopSpeaking();
-      awake = true;
-      setState("listening", "Listening… go ahead", null);
-      if (micEnabled && sttMode === "browser") restartTimer = setTimeout(startRecognition, 180);
-      else if (sttMode === "scribe") await startScribeRecording();
-      return;
-    }
-    if (sttMode === "scribe") {
-      if (recording) stopScribeRecording(false);
-      else await startScribeRecording();
-      return;
-    }
-    if (!micEnabled) {
-      await enableMic({ wake: true });
-      return;
-    }
-    if (!awake) {
-      awake = true;
-      beep(660, 0.09, 0.05);
-      setState("listening", "Listening… speak naturally", "Awake — ask for a match or any stat.");
-    } else {
-      disableMic();
-    }
+  function handleOrbClick() {
+    if (speaking || activeRequest) return interrupt();
+    if (!micEnabled) return enableMic({wake:true});
+    if (!awake) { awake = true; beep(660); }
+    else disableMic();
   }
 
   function wire() {
+    document.addEventListener("keydown", e => {
+      if ($("page-vikram").hidden || e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.key === "Escape") { interrupt(); return; }
+      if (e.target.matches("input,textarea,select,[contenteditable]")) return;
+      if (e.code === "Space" && !e.target.closest("button")) {
+        e.preventDefault();
+        toggleMic();
+      } else if (e.code === "F8" && !micEnabled) {
+        e.preventDefault();
+        enableMic({cloud:true});
+      }
+    });
     refreshStatus();
     $("vikram-mic-btn").onclick = toggleMic;
     $("vikram-orb").onclick = handleOrbClick;
-    $("vikram-stop").onclick = () => {
-      stopSpeaking();
-      stopScribeRecording(true);
-      setState(awake ? "listening" : "sleeping", micEnabled ? "Stopped · Listening…" : "Stopped", null);
-      $("vikram-stop").disabled = true;
-      if (micEnabled && sttMode === "browser") restartTimer = setTimeout(startRecognition, 200);
-    };
+    $("vikram-stop").onclick = interrupt;
     $("vikram-repeat").onclick = () => {
       if (lastSpoken) speakText(lastSpoken, null, null);
     };
@@ -773,10 +811,9 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
       sendTurn(val);
     };
     window.addEventListener("pagehide", () => {
-      stopSpeaking();
-      stopRecognition();
-      stopScribeRecording(true);
-      stopMicStream();
+      disableMic();
+      audioCtx?.close?.();
+      audioCtx = null;
     });
   }
 
@@ -784,17 +821,9 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
 
   return {
     sendTurn,
-    stop: () => { stopSpeaking(); stopRecognition(); stopScribeRecording(true); },
-    pauseForVisualDesk: () => {
-      stopSpeaking();
-      stopScribeRecording(true);
-      if (micEnabled) {
-        micEnabled = false;
-        stopRecognition();
-        stopMicStream();
-        setMicUi(false);
-      }
-    },
+    stop: interrupt,
+    play: handleOrbClick,
+    pauseForVisualDesk: disableMic,
     isAwake: () => awake,
   };
 }
