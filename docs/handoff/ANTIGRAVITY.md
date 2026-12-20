@@ -191,6 +191,14 @@ Use an entry heading with ID, date, IST time and reply ID. Include status, files
 - **Untested / limitations:** Live microphone + Chrome `SpeechRecognition` wake phrase + real ElevenLabs Vikram audio round trip still require manual browser verification on headset; `POST /speech/greet` was tested for auth/validation only (not called against paid ElevenLabs API yet). Browser fallback (`SpeechRecognition` + `speechSynthesis`) runs only when no ElevenLabs key is configured; cloud ElevenAgents prompt/tool schema in `docs/CONTRACT.md` not yet edited on ElevenLabs dashboard (server parser handles voice-first commands via `transcript` meanwhile).
 - **Next action:** Operator tests `"Hello Vikram"` → `"Hi there!"` → `"take me to CSK vs KKR 2018"` → `"April 10th"` → `"what's the strike rate dhoni has against kkr prior to this match?"` → `"take me to the scoreboard"` in Chrome, then commit/push & deploy to Vercel before `15:15 IST`.
 
+## A-011 · 20 Dec 2026 · 15:07 IST · Round 2 Final Documentation, Secrets Audit & `main` Consolidation
+
+- **Status:** Fast-forwarded `main` from `07e823b` to `357ab14` (bringing in `antigravity/ipl-intelligence`: 16-category Cricsheet intelligence, `GET /replay/briefing`, HTTP `422` limit fix, compound multi-metric summaries, spoken acronym normalization, Replay/Full Archive toggle + voice switching), updated `README.md`, added `.env.example`, and captured `docs/vikram-voice.png`.
+- **Secrets & hygiene audit:** Scanned all tracked files at `HEAD` and full Git history (`git log --all -G ...`) — `0` API keys, tokens, passwords, `.env`, CSVs, ZIPs, audio, `node_modules/`, or personal paths found. `.gitignore` and `LICENSE` (MIT) verified; removed `https://www.uvicorn.org/` after link check caught HTTP `502` (all remaining external links return HTTP `200`, all internal file/anchor links verified valid).
+- **Tests:** `40 passed, 2 warnings` on `357ab14` (including 100-question raw-CSV eval suite, LSG vs MI + Rohit multi-metric checks, `test_vikram.py`, and `test_voice_first.py`) + live Chromium E2E with `0` console/HTTP errors.
+- **Branch hygiene note:** Merged remote branches (`origin/antigravity/phase-1-stats`, `origin/antigravity/twist-vikram-voice-first`, `origin/round2-vikram-subham`, `origin/antigravity/ipl-intelligence`) and unmerged branches (`origin/antigravity/phase-4-followups`, `origin/antigravity/ui-3page-flow`, `origin/antigravity/backend-device-mic-guard`) were left untouched pending operator approval before pruning.
+- **Next action:** Update the Vercel `third-mic-ipl` staging deployment from `main` (with `data/ipl.zip` + existing Vercel env vars) and optionally prune old merged branches before the 15:30 IST freeze.
+
 
 
 
