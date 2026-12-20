@@ -39,6 +39,7 @@ from .names import SPOKEN_ALIASES, display_player_name, resolve_team, resolve_ve
 from .parser import parse_question
 from .queries import execute_query
 from .replay import ReplaySession
+from .vikram import handle_vikram_turn
 
 FEATURED_MATCH_IDS: tuple[int, ...] = (1359487, 1304086)
 ATTRIBUTION_TEXT = "Data from cricsheet.org"
@@ -81,6 +82,18 @@ class SeekPayload(StrictModel):
 
 class ResetPayload(StrictModel):
     notation: str | None = Field(default=None, min_length=3, max_length=8)
+
+
+class VikramTurnPayload(StrictModel):
+    """Voice-first Vikram assistant request (eyes-free mode)."""
+
+    turnId: str = Field(..., min_length=1, max_length=128)
+    text: str = Field(..., min_length=1, max_length=300)
+    mode: Literal["replay", "archive"] = "replay"
+    awake: bool = False
+    pendingMatchIds: list[int] | None = Field(default=None, max_length=25)
+    lastSpoken: str | None = Field(default=None, max_length=600)
+    lastSources: list[int] | None = Field(default=None, max_length=200)
 
 
 class StatsQueryPayload(StrictModel):
@@ -386,7 +399,7 @@ def _isolate_replays(app: FastAPI, root: _ServiceState, speech: Speech, secret: 
     @app.middleware("http")
     async def restore_desk(request: Request, call_next):
         path = request.url.path
-        if not path.startswith("/replay/") and path not in {"/stats/query", "/speech/lookup", "/speech/audio"}:
+        if not path.startswith("/replay/") and path not in {"/stats/query", "/speech/lookup", "/speech/audio", "/voice/turn"}:
             return await call_next(request)
 
         token = request.headers.get("x-replay-state")
@@ -702,7 +715,52 @@ def create_app(
     @app.get("/speech/status")
     def voice_status(response: Response):
         response.headers["Cache-Control"] = "no-store"
-        return {"configured": all(speech_service.config())}
+        key, agent, default_voice = speech_service.config()
+        vikram_id = (
+            os.getenv("ELEVENLABS_VIKRAM_ID")
+            or speech_service.dotenv_values(speech_service.ENV_PATH, interpolate=False).get("ELEVENLABS_VIKRAM_ID")
+            or ""
+        ).strip()
+        return {
+            "configured": all((key, agent, default_voice)),
+            "vikramConfigured": bool(key and vikram_id),
+        }
+
+    @app.post("/voice/turn")
+    def vikram_turn(request: Request, payload: VikramTurnPayload) -> dict[str, Any]:
+        service_obj = active_desk(request)
+        voice_obj = getattr(request.state, "voice", speech)
+        started = time.perf_counter()
+        with service_obj.lock:
+            result = handle_vikram_turn(
+                service=service_obj,
+                turn_id=payload.turnId,
+                raw_text=payload.text,
+                mode=payload.mode,
+                awake=payload.awake,
+                pending_match_ids=payload.pendingMatchIds,
+                last_spoken=payload.lastSpoken,
+                last_sources=payload.lastSources,
+            )
+            result["desk"] = service_obj.replay_payload(service_obj.session)
+            # Issue a one-use ElevenLabs playback ticket when server TTS is configured.
+            key, _agent, _default_voice = speech_service.config()
+            vikram_id = (
+                os.getenv("ELEVENLABS_VIKRAM_ID")
+                or speech_service.dotenv_values(speech_service.ENV_PATH, interpolate=False).get("ELEVENLABS_VIKRAM_ID")
+                or ""
+            ).strip()
+            if key and vikram_id and result.get("spoken"):
+                ticket_payload = voice_obj.offer(
+                    {
+                        "line": result["spoken"],
+                        "snapshotId": result["snapshotId"],
+                        "status": "ok",
+                    }
+                )
+                result["ticket"] = ticket_payload.get("ticket")
+        result["timingMs"] = round((time.perf_counter() - started) * 1000.0, 2)
+        return result
 
     voice = APIRouter(prefix="/speech", dependencies=[Depends(require_desk)])
     voice.post("/session")(speech.connect)
