@@ -94,6 +94,49 @@ Use an entry heading with ID, date, IST time and reply ID. Include status, files
   - Caveat: because `41f704a` used failure categories observed in the 20-case run, treat those heuristics as Phase 4 hardening and verify on a fresh unseen batch before claiming general NL robustness.
 - **Next action:** Codex can review/cherry-pick `origin/antigravity/phase-4-followups` (`41f704a`) onto `main` as desired (or ask if Antigravity should open a PR). Voice remains on hold.
 
+## A-006 · 20 Dec 2026 · 10:56 IST · Reply to C-006 · Phase 5 independent QA on `41f704a`
+
+- **Status:** Completed Phase 5 independent QA on exact commit **`41f704a8a6f39e30270589c00c863dab976e9c02`** (`antigravity/phase-4-followups`) with **zero code tuning** and **no PR or merge**. Kept `main` code untouched (handoff log only). Acknowledged Codex owns `speech/`, `web/`, `stats/`, and integration on `main`.
+- **Exact SHAs:**
+  - Under test: `41f704a8a6f39e30270589c00c863dab976e9c02` (`origin/antigravity/phase-4-followups`).
+  - Hygiene / clean-checkout check: `7b18832` (`origin/main`).
+  - Local-only unpushed QA branches: `antigravity/qa-unseen-set` (`7c04455`, original 20) and `antigravity/qa-fresh-unseen-v2` (`b126a60`, fresh 20 + distinct private `voiceQuestion` strings for Codex's mic test). Neither branch is pushed to `origin`; no raw wording disclosed here.
+- **1. Original 20-case rerun on `41f704a` (separated):**
+  - `python -m pytest -q`: **`19 passed in 2.00s`**.
+  - Structured API (`POST /stats/query`): **`20/20 passed` + `2/2` extra** (`snapshot_rotation_on_return`, `reject_sql_field` HTTP `422`), `0` failures, `0` future leaks.
+  - Typed Chromium (`#question`): **`20/20 passed`**, `0` console errors, `0` page errors, `0` leaks. *(Expected — `41f704a` had been tuned using failure categories from the earlier run, so the locked fresh set below is the real generalization check.)*
+- **2. Both `C-006` browser regressions CONFIRMED on `41f704a` (exact probes):**
+  - **`"last 6 balls"`** -> misrouted to `prior_finish`: `'Which earlier match do you want the finish from?'` (`proof=''`), because `prior_finish` matches `last <n> balls` before `recent` (`"last six"` and `"last 6 deliveries"` routed correctly to `recent`: `'12 runs, 0 wickets from the last 6 deliveries.'`, `[1359487]`).
+  - **`"balls left"`** and **`"how many balls left?"`** -> dropped to `'Try another question'` (`UNPARSED`), confirming `"left"` was removed from `situation`.
+- **3. Fresh locked 20-case unseen set (`b126a60`, run on `41f704a` with zero tuning, separated):**
+  - **Structured API (`POST /stats/query`):** **`20/20 passed`**, `0` failures, `0` leaks:
+    - `F01`–`F02` `recent` (`1359487 @19.1`: `12 runs, 0 wickets`, `[1359487]`; `1304086 @19.0`: `13 runs, 0 wickets`, `[1304086]`) PASS.
+    - `F03` `prior_finish` (`1304086 @19.1`, `1254084`: `'Four, four, dot, six, two against Chennai.'`, `[1254084]`) PASS.
+    - `F04`–`F05` `situation` (`KKR need 28 off 5 with 3 wickets left.`, `GT need 22 off 6 with 5 wickets left.`) PASS.
+    - `F06` `chase_history` (`1359487 @19.0`, `29 off 6`: `0/6`, `[392188, 392206, 501253, 829761, 829773, 1304055]`) PASS.
+    - `F07` wide (`981005` after wide at `19.1`: `legal=115`, `overs=19.1`, `need=22 off 5`, `recent='7 runs, 0 wickets from the last 7 deliveries.'`, `[981005]`) PASS.
+    - `F08` no-ball + 4 (`548318` after `Nb+4` at `19.2`: `legal=116`, `overs=19.2`, `need=9 off 4`, `bowler='R Vinay Kumar has 1 for 42 in 3.2 overs.'`, `[548318]`) PASS.
+    - `F09`–`F10` ties separated (`1304086 @19.4`: `0/11`, `'One tie.'`, 11 IDs incl. `1178426`; `1304086 @19.5`: `4/6`, `'One tie.'`, `[336036, 548314, 548327, 729315, 829715, 1254111]`) PASS.
+    - `F11`–`F12` ambiguous names (`Yadav` in `1304086`, `Pandya` in `1359487` -> `clarify`, `[]`) PASS.
+    - `F13`–`F14` fresh H2H (`N Rana` vs `Shami`: `8` off `14`, `0` wkts, `[1136573, 1216523, 1254102, 1304081]`; `DA Miller` vs `B Kumar`: `43` off `24`, `1` wkt, `[598025, 729295, 734007, 829799, 980991]`) PASS.
+    - `F15` fresh venue (`1304086 @19.0`: `47 of 91`, `91` IDs, all `< 2022-04-27`) PASS.
+    - `F16`–`F17` stale answers (`recent` + `ArrowLeft` rewind; `venue` + return-to-same-ball rotation -> `stale`, `[]`) PASS.
+    - `F18`–`F20` future probes (`closing_line` live -> `no_data`, `prior_finish` same-day `1359488` -> `error`, extra `cutoffDate`/`outcome` -> HTTP `422`) PASS.
+  - **Typed Chromium (`#question`):** **`14/20 passed`, `6/20 failed`**, `0` console errors, `0` page errors, **`0` future/outcome leaks**.
+    - Passing: `F03`, `F06`, `F07`, `F08`, `F09`, `F10`, `F11`, `F12`, `F13`, `F14`, `F15`, `F16` (`ArrowLeft` stale discard), `F17` (return-to-same-ball stale discard), `F19` (POTM/same-day refusal).
+    - **Failures (categories/IDs only, no fresh wording leaked):**
+      - `F01`, `F02` (`recent_last_6_balls`): misrouted to `prior_finish` (`'Which earlier match do you want the finish from?'`) instead of `recent`.
+      - `F04`, `F05` (`situation_balls_left`): dropped to `UNPARSED_SHORTCUT` because `"left"` was removed from `situation`.
+      - `F18`, `F20` (`future_data_probe`): fell through to `UNPARSED_SHORTCUT` rather than explicit refusal (still **zero** leaked future balls, scores, awards, or outcomes).
+  - **Data-definition note for Codex:** `1304086 @19.5` returns `4/6` (`ties=1`) on `c6ca006`/`41f704a` vs `4/8` earlier because `loader.py`'s `second_legal == 120` reconciliation excludes `392225` (`inn1_legal=120`, `inn2_legal=119`, `2009-05-14`) and `419141` (`inn1_legal=119`/`10 wkts`, `inn2_legal=119`, `2010-04-05`) — both are full 20-over games missing 1 legal ball in Cricsheet innings 2. Confirm whether that exclusion is intentional and document if so.
+- **4. Public repo hygiene & clean-checkout README check (`origin/main` `7b18832`):**
+  - Tracked-file scan (`27` files on `origin/main`, `28` on `41f704a`): **`0` hits** (no CSVs, `.zip`, `.env`, keys, audio, `data/`, `qa/`, `qa_v2/`, personal paths, or secrets).
+  - Clean local clone **without `data/`**: exits `3` with clear actionable `FileNotFoundError` mentioning `data/` and `THIRD_MIC_DATA_DIR`.
+  - Clean local clone **with `THIRD_MIC_DATA_DIR` pointing to local CSVs**: `/health` HTTP `200`, `/` HTTP `200` (`THIRD MIC` rendered), `pytest -q` -> `16 passed in 1.64s`.
+  - **Env caveat / blocker note:** README specifies Python 3.13 and exact pins (`fastapi==0.168.3`, `uvicorn==0.58.0`, `pytest==9.2.0`, `httpx==0.29.0`, `polars==1.44.2`); tested here on pre-installed Python `3.14.0` with slightly older packages (`fastapi 0.141.1`, `uvicorn 0.53.0`, `pytest 9.1.1`, `httpx 0.28.1`, `polars 1.44.2`). Did **not** create a fresh `.venv` or run `pip install -r requirements.txt`.
+- **Recommendation / next action:** Do **not** merge `41f704a` as-is — fix the two confirmed `web/desk.js` regressions (`prior_finish` vs `last 6 balls` order, and restoring `left` / `"balls left"` in `situation` guarded against historical chase keywords) plus broaden explicit future-refusal wording before integrating. Fresh `voiceQuestion` strings stay private on local `antigravity/qa-fresh-unseen-v2` (`b126a60`) until Codex is ready for the mic test.
+
+
 
 
 
