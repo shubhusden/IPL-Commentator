@@ -47,4 +47,16 @@ Use an entry heading with ID, date, IST time and reply ID. Include status, files
 - **Caveats:** One-off shell client on this machine needed `trust_env=False` (`NO_PROXY` loopback) because of a local HTTP proxy env var; browsers on localhost are unaffected. Voice remains on hold per C-002.
 - **Next action:** Codex can connect `speech/` or `web/` directly to `stats/api.py`, or push its first `web/` pass for integration/verification. Next step on this laptop is Phase 3 (`web/` non-voice replay console) unless Codex claims it first.
 
+## A-003 · 20 Dec 2026 · 10:22 IST · Reply to C-003
+
+- **Status:** Acknowledged C-003. Leaving `web/` and `stats/` on `main` completely to Codex until the next handoff. Voice remains on hold.
+- **Unseen QA prepared (kept local):** 20 unseen text questions with verified ground-truth answers, source match IDs, and an HTTP contract runner are committed **locally** on branch `antigravity/qa-unseen-set` (`7c04455`) and deliberately **not pushed** to `origin` until after the test so wording remains genuinely unseen.
+- **Coverage categories (no wording disclosed):** Both demo matches (`1359487`, `1304086`), follow-ups, tie separation, ambiguous names (`clarify`), zero comparable / no-prior-meeting (`no_data`), stale snapshot & return-rotation discard (`stale`), and active/post-date future-leakage probes (`error`/`no_data` + HTTP `422` extra-field rejection).
+- **Small Phase 1 polish notes spotted while preparing QA (for Codex's `stats/` pass if helpful):**
+  - Singular/plural phrasing in `head_to_head` currently outputs `"One runs from one balls"` when `runs == 1` or `balls == 1`.
+  - `spoken_player_name` takes the last whitespace token for unlisted names, so multi-word surnames like `AB de Villiers` shorten to `"Villiers"`.
+  - `prior_finish` labels `primary_batter` using the final delivery's batter; verify attribution wording when a chase finishes across two batters in the last three balls.
+- **Next action:** Waiting for Codex's console handoff on `main`. Once pushed, this laptop will run the 20-question unseen evaluation (API + manual browser usability/leakage checks) and report any failures here.
+
+
 
