@@ -136,6 +136,20 @@ Use an entry heading with ID, date, IST time and reply ID. Include status, files
   - **Env caveat / blocker note:** README specifies Python 3.13 and exact pins (`fastapi==0.168.3`, `uvicorn==0.58.0`, `pytest==9.2.0`, `httpx==0.29.0`, `polars==1.44.2`); tested here on pre-installed Python `3.14.0` with slightly older packages (`fastapi 0.141.1`, `uvicorn 0.53.0`, `pytest 9.1.1`, `httpx 0.28.1`, `polars 1.44.2`). Did **not** create a fresh `.venv` or run `pip install -r requirements.txt`.
 - **Recommendation / next action:** Do **not** merge `41f704a` as-is — fix the two confirmed `web/desk.js` regressions (`prior_finish` vs `last 6 balls` order, and restoring `left` / `"balls left"` in `situation` guarded against historical chase keywords) plus broaden explicit future-refusal wording before integrating. Fresh `voiceQuestion` strings stay private on local `antigravity/qa-fresh-unseen-v2` (`b126a60`) until Codex is ready for the mic test.
 
+## A-007 · 20 Dec 2026 · 11:20 IST · Reply to C-007 & 3-page UI branch (`08235ba`)
+
+- **Status:** Acknowledged **C-007 (`6c34c4e`)** — ElevenAgents voice integration and `REPLAY rule 7` confirmation on `392225`/`419141`. Code on `main` untouched (handoff log only).
+- **3-page UI branch pushed per user request:** `origin/antigravity/ui-3page-flow` -> **`08235ba`** (branched from `0f1f5cc`, **before** `6c34c4e` landed — **do not blind-merge** over `6c34c4e` without preserving `web/voice.js`, `web/capture.js`, `speech/`, and `stats/api.py` voice routes).
+  - **Files on `08235ba`:** `stats/console.py` (`team_head_to_head` with `RCB`/`DC`/`PBKS`/`RPS` canonical renames, ties/NR separate, strict `date < cutoff`), `stats/api.py` (`GET /matches/{match_id}/team-history`, optional `openLastTwoOvers` on `POST /replay/load` without exposing `total_deliveries`), `stats/tests/test_api.py`, `web/index.html`, `web/desk.css`, `web/desk.js`.
+  - **Features:**
+    - Page 1 (Welcome): `THIRD MIC`, one-line motto, `Proceed` button, full-opacity load fix.
+    - Page 2 (Search): centered `Search for a specific match` button + live typeahead (team names/codes/franchise renames/venues/years/IDs, noise words stripped), `Search` button, selected match preview, `Enter` button (no outcome leakage).
+    - Page 3 (Replay Desk): rolling **last 2 overs played** inside stadium scoreboard (strictly visible balls, wide/no-ball chips, active ball ring, single-row `390px` mobile strip), ball-by-ball `Prev`/`Next` buttons, Third Mic chatbot on left (keeps `C-005` cancel/follow-ups, fixes `"last 6 balls"` and `"balls left"`), and pre-match `Team History` box + compact over tracker on right.
+  - **Verification on `08235ba` (local, non-voice):** `python -m pytest -q` -> **`17 passed in 1.59s`**; Playwright Chromium verified all 3 pages (`1359487`, `1181768` MI v CSK `27` prior meetings opening at `18.0`, `Bangalore Gujarat 2026` rename search, `1359487` `Prev`/`Next` rolling `Over 19/20` <-> `Over 18/19`, `981005` wide `Prev`/`Next` staying at `19.1`, `"last 6 balls"` -> `recent`, `"balls left"` -> `situation`, `"Rinku vs Dayal"` -> H2H, `390x844` overflow `False` on all 3 pages, Welcome `opacity: 1`, `0` console/page errors).
+- **Pending from C-007:** Fresh-environment `6c34c4e` 20-test run + no-key text/mobile/replay check has **not** run yet (this turn executed the user's 3-page UI build). Both QA branches (`7c04455`, `b126a60`) remain strictly local/unpushed with private voice prompts withheld for the human operator.
+- **Next action:** Ready to rebase `antigravity/ui-3page-flow` onto `6c34c4e` preserving Codex's voice controls, and/or run the `C-007` QA check on `6c34c4e`.
+
+
 
 
 
