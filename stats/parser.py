@@ -638,6 +638,13 @@ def parse_question(
     # Choose player resolution pool matching the effective scope.
     pool = all_players if eff_scope == "archive" else historical_players
 
+    # 6b. Extended real Cricsheet intelligence (data gaps, matchup context, player comparison,
+    #     nemesis/top batter vs bowler, fielding, player profiles, pressure stats, all-time records,
+    #     single-team records, venue deep profile, season summaries/finals/points table, partnerships).
+    ext_q = _parse_extended_intelligence(cleaned, low_without_replay, eff_scope, active_roster, pool)
+    if ext_q is not None:
+        return ext_q, False
+
     # 7. Extract independent filters cleanly (strip replay/archive/current markers first).
     work = _REPLAY_RE.sub(" ", cleaned)
     work = _ARCHIVE_RE.sub(" ", work)
@@ -1078,5 +1085,291 @@ def _parse_rivalry_or_team_history(
             season=season,
             scope="archive" if eff_scope == "archive" else "replay",
         )
+
+    return None
+
+
+def _clean_player_frag(raw: str) -> str:
+    txt = _strip_possessive(raw)
+    txt = re.sub(
+        r"\b(?:how many|what(?:'s| is| are| was| were)?|who|has|have|had|did|does|do|"
+        r"total|career|all[- ]time|ipl|in the ipl|in ipl|in finals?|in playoffs?|finals?|playoffs?|"
+        r"catches|stumpings|run[- ]outs?|ducks?|not[- ]outs?|30\+|thirty[- ]plus|boundary percentage|"
+        r"dot[- ]ball percentage|maidens?|four[- ]wicket hauls?|five[- ]wicket hauls?|4[- ]fers?|5[- ]fers?|"
+        r"best season|debut(?: match| season)?|tell me about|profile|stats|statistics|"
+        r"taken|took|bowled|scored|made|got|hit|ever|before today|prior to today|"
+        r"before this match|prior to this match|in the archive|overall|super overs?|"
+        r"final over|20th over|200\+ chases?|performed|perform|performance|record)\b",
+        " ",
+        txt,
+        flags=re.I,
+    )
+    txt = re.sub(r"[^a-zA-Z.\s-]", " ", txt)
+    return re.sub(r"\s+", " ", txt).strip()
+
+
+def _parse_extended_intelligence(
+    raw: str,
+    low: str,
+    eff_scope: Scope,
+    active_roster: list[str],
+    pool: list[str],
+) -> StructuredQuery | None:
+    """Route Sections 1-16 Cricsheet analytics questions cleanly before generic single-player fallback."""
+    from .intelligence import _is_data_gap_question
+
+    # 1. Honest Cricsheet data-gap guard (never hallucinate DOB, nationality, pitch report, etc.)
+    gap_msg = _is_data_gap_question(raw)
+    if gap_msg:
+        return StructuredQuery(intent="data_gap", player=gap_msg, scope=eff_scope)
+
+    scope_hist: Scope = "archive" if eff_scope == "archive" else "replay"
+    season, work = _extract_season(raw)
+    phase, work = _extract_phase(work)
+    venue, city, work = _extract_venue_city(work)
+    teams = _find_teams_in_order(raw)
+
+    # 2. Automatic commentator matchup context / briefing (Section 16 standout!)
+    if re.search(
+        r"\b(?:interesting stat(?:istic)?s? about this matchup|about this matchup|matchup context|"
+        r"matchup briefing|pre[- ]match briefing|commentator briefing|briefing|tell me about this matchup|"
+        r"context for this matchup)\b",
+        low,
+    ):
+        return StructuredQuery(intent="matchup_context", scope=scope_hist)
+
+    # 3. Three consecutive sixes check (Section 2)
+    m_consec = re.search(
+        r"\b(?:has|did|ever)\s+(.+?)\s+(?:ever\s+)?(?:hit|smash(?:ed)?|struck)\s+(?:three|3)\s+consecutive\s+sixes\s+(?:against|off|vs\.?|versus)\s+(.+?)$",
+        low,
+    )
+    if m_consec:
+        return StructuredQuery(
+            intent="matchup_leader",
+            batter=m_consec.group(1).strip(),
+            bowler=m_consec.group(2).strip(),
+            aggregation="consecutive_sixes",
+            scope=scope_hist,
+        )
+
+    # 4. Nemesis bowler ("Which bowler has dismissed Dhoni the most?")
+    m_nem = re.search(
+        r"\b(?:which|what)\s+bowler\s+(?:has\s+)?dismissed\s+(.+?)\s+(?:the\s+)?most\b",
+        low,
+    )
+    if m_nem:
+        return StructuredQuery(
+            intent="matchup_leader",
+            batter=_strip_possessive(m_nem.group(1).strip()),
+            aggregation="nemesis_bowler",
+            phase=phase,
+            scope=scope_hist,
+        )
+
+    # 5. Top batter against bowler ("Which batter has scored the most runs against Bumrah?")
+    m_top_bat = re.search(
+        r"\b(?:which|what)\s+(?:batter|batsman)\s+(?:has\s+)?(?:scored|hit)\s+(?:the\s+)?most\s+(runs|sixes|fours)\s+(?:against|off|vs\.?)\s+(.+?)$",
+        low,
+    )
+    if m_top_bat:
+        return StructuredQuery(
+            intent="matchup_leader",
+            bowler=m_top_bat.group(2).strip(),
+            metric=m_top_bat.group(1),
+            aggregation="top_batter_vs",
+            phase=phase,
+            scope=scope_hist,
+        )
+
+    # 6. Player comparison ("Who has the better IPL strike rate, AB de Villiers or Glenn Maxwell?", "Compare Kohli and Rohit")
+    if re.search(r"\b(?:better|higher|lower|more|compare)\b", low) and not teams:
+        m_cmp = re.search(r"\bcompare\s+(.+?)\s+(?:and|vs\.?|versus|with|or)\s+(.+?)(?:\s+(?:runs|strike rate|average|sixes|fours|wickets|economy|hundreds|centuries|fifties))?$", raw, flags=re.I)
+        if not m_cmp:
+            m_cmp = re.search(r",\s*(.+?)\s+or\s+(.+?)$", raw, flags=re.I)
+        if m_cmp:
+            p1 = _clean_player_frag(m_cmp.group(1))
+            p2 = _clean_player_frag(m_cmp.group(2))
+            if p1 and p2:
+                metric = "runs"
+                for pat, mname in (
+                    (r"\bstrike rate|\bsr\b", "strike_rate"),
+                    (r"\beconomy|\becon\b", "economy"),
+                    (r"\baverage|\bavg\b", "average"),
+                    (r"\bwickets?\b", "wickets"),
+                    (r"\bsixes\b|\b6s\b", "sixes"),
+                    (r"\bfours\b|\b4s\b", "fours"),
+                    (r"\bcenturies|\bhundreds|\b100s\b", "hundreds"),
+                    (r"\bfifties|\b50s\b", "fifties"),
+                    (r"\bboundary percentage\b", "boundary_pct"),
+                ):
+                    if re.search(pat, low):
+                        metric = mname
+                        break
+                return StructuredQuery(
+                    intent="compare_players",
+                    batter=p1,
+                    bowler=p2,
+                    metric=metric,
+                    scope=scope_hist,
+                )
+
+    # 7. Season summary / Orange Cap / Purple Cap / 2016 IPL final / points table
+    if season is not None and not re.search(r"\b(?:take me|load|open|find)\b", low):
+        if re.search(r"\borange cap\b", low):
+            return StructuredQuery(intent="season_summary", season=season, metric="orange_cap", scope=scope_hist)
+        if re.search(r"\bpurple cap\b|\bhighest wicket[- ]taker\b|\bmost wickets in\b", low):
+            return StructuredQuery(intent="season_summary", season=season, metric="purple_cap", scope=scope_hist)
+        if re.search(r"\bpoints table\b|\bstandings\b|\bleague[- ]stage record\b|\btopped the table\b|\bbest league\b", low):
+            return StructuredQuery(intent="season_summary", season=season, metric="points_table", scope=scope_hist)
+        if re.search(r"\bipl final\b|\bfinal match\b|\bfinal result\b", low) and not re.search(r"\b(?:played|stats?|how has|how did)\b", low):
+            return StructuredQuery(intent="season_summary", season=season, metric="final_recall", scope=scope_hist)
+        if re.search(r"\b(?:champion|won ipl|winner of ipl|season summary|summary of ipl)\b", low) and not teams:
+            return StructuredQuery(intent="season_summary", season=season, metric="summary", scope=scope_hist)
+
+    # 8. Partnership records (Section 7)
+    if re.search(r"\bpartnership\b|\bscored the most runs together\b", low):
+        if re.search(r"\bmost runs together\b|\bhighest pair\b", low):
+            return StructuredQuery(intent="partnership_record", aggregation="most_runs_pair", scope=scope_hist)
+        wk_map = {
+            "opening": 1, "first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3,
+            "fourth": 4, "4th": 4, "fifth": 5, "5th": 5, "sixth": 6, "6th": 6,
+            "seventh": 7, "7th": 7, "eighth": 8, "8th": 8, "ninth": 9, "9th": 9, "tenth": 10, "10th": 10,
+        }
+        wk_no = None
+        for word, num in wk_map.items():
+            if re.search(rf"\b{word}(?:[- ]wicket)?\b", low):
+                wk_no = num
+                break
+        return StructuredQuery(
+            intent="partnership_record",
+            metric="wicket_stand" if wk_no else "highest",
+            innings=wk_no,
+            team=teams[0] if len(teams) >= 1 else None,
+            opposition=teams[1] if len(teams) >= 2 else None,
+            scope=scope_hist,
+        )
+
+    # 9. Fielding stats (Section 1C)
+    if re.search(r"\b(?:catches|stumpings|run[- ]outs?|fielding)\b", low):
+        metric = "stumpings" if "stumping" in low else ("run_outs" if "run out" in low or "run-out" in low else "catches")
+        if re.search(r"\b(?:most|who has the most|record|leader)\b", low) and "how many" not in low:
+            return StructuredQuery(intent="fielding_stats", metric=metric, scope=scope_hist)
+        pf = _clean_player_frag(work)
+        if pf:
+            return StructuredQuery(intent="fielding_stats", player=pf, metric=metric, scope=scope_hist)
+
+    # 10. Venue deep intelligence (Section 4)
+    if (venue or city) and not teams:
+        if re.search(r"\b(?:average first[- ]innings|avg first[- ]innings|average score)\b", low):
+            return StructuredQuery(intent="venue_profile", venue=venue, city=city, metric="average_score", scope=scope_hist)
+        if re.search(r"\bchased 200\b|\b200\+? chases?\b", low):
+            return StructuredQuery(intent="venue_profile", venue=venue, city=city, metric="chases_200", scope=scope_hist)
+        if re.search(r"\bbatting first\b|\bbat first\b|\bgenerally win\b", low):
+            return StructuredQuery(intent="venue_profile", venue=venue, city=city, metric="bat_first", scope=scope_hist)
+        if re.search(r"\bmost wickets\b|\bhighest wicket[- ]taker\b", low):
+            return StructuredQuery(intent="venue_profile", venue=venue, city=city, metric="most_wickets", scope=scope_hist)
+        if re.search(r"\bmost runs\b|\bhighest run[- ]scorer\b", low):
+            return StructuredQuery(intent="venue_profile", venue=venue, city=city, metric="most_runs", scope=scope_hist)
+        if re.search(r"\b(?:venue stats|stadium stats|ground stats|ground record|venue profile)\b", low):
+            return StructuredQuery(intent="venue_profile", venue=venue, city=city, metric="summary", scope=scope_hist)
+
+    # 11. Single-team overall records (Section 3)
+    if len(teams) == 1:
+        if re.search(r"\b(?:which team has won the most(?: matches| games)?|most wins) against\b", low):
+            return StructuredQuery(intent="team_record", team=teams[0], aggregation="most_wins_against", scope=scope_hist)
+        if re.search(r"\b(?:overall record|team record|win percentage|win rate|titles|runner[- ]up|how many titles|most 200)\b", low) and not re.search(r"\b(?:runs|wickets|strike rate|economy)\b", low):
+            return StructuredQuery(intent="team_record", team=teams[0], scope=scope_hist)
+
+    # 12. Pressure / situational stats (Section 12)
+    sit = None
+    if re.search(r"\bsuper overs?\b", low):
+        sit = "super_over"
+    elif re.search(r"\bipl finals?\b|\bin finals?\b", low):
+        sit = "finals"
+    elif re.search(r"\bplayoffs?\b", low):
+        sit = "playoffs"
+    elif re.search(r"\bfinal over\b|\b20th over\b", low):
+        sit = "final_over"
+    elif re.search(r"\b200\+ chases?\b", low):
+        sit = "chases_200"
+    elif re.search(r"\brequired (?:run )?rate (?:is |over |above )?12\b|\brrr (?:> ?|over |above )?12\b", low):
+        sit = "rrr_12"
+    if sit:
+        pf = _clean_player_frag(work)
+        return StructuredQuery(intent="pressure_stat", player=pf or None, aggregation=sit, scope=scope_hist)
+
+    # 13. Extended player profile & specialized metrics (ducks, not outs, 30+, boundary %, maidens, 4-fer, 5-fer, debut, best season)
+    prof_metric = None
+    prof_disc: Discipline | None = None
+    for pat, mname, disc in (
+        (r"\bducks?\b", "ducks", "batting"),
+        (r"\bnot[- ]outs?\b", "not_outs", "batting"),
+        (r"\b30\+|thirty[- ]plus\b", "thirty_plus", "batting"),
+        (r"\bboundary percentage\b", "boundary_pct", "batting"),
+        (r"\bdot[- ]ball percentage\b", "dot_pct", "bowling" if "bowl" in low else "batting"),
+        (r"\bmaidens?\b", "maidens", "bowling"),
+        (r"\b(?:four[- ]wicket hauls?|4[- ]fers?)\b", "four_fers", "bowling"),
+        (r"\b(?:five[- ]wicket hauls?|5[- ]fers?)\b", "five_fers", "bowling"),
+        (r"\bbest season\b", "best_season", "batting"),
+        (r"\bdebut(?: match| season)?\b", "debut", None),
+        (r"\bipl career\b|\bcareer profile\b|\btell me about\b", "profile", None),
+    ):
+        if re.search(pat, low):
+            prof_metric = mname
+            prof_disc = disc
+            break
+    if prof_metric and not re.search(r"\b(?:most|record|who has the most)\b", low) and not teams:
+        pf = _clean_player_frag(work)
+        if pf:
+            res_p = resolve_player(pf, active_roster=active_roster, historical_players=pool)
+            if res_p.status in {"ok", "clarify"}:
+                return StructuredQuery(
+                    intent="player_profile",
+                    player=pf,
+                    metric=prof_metric,
+                    discipline=prof_disc,
+                    scope=scope_hist,
+                )
+
+    # 14. All-time / pre-match IPL records & over records (Section 8 & 9)
+    record_specs: list[tuple[str, str]] = [
+        (r"\bfastest century\b|\bfastest 100\b", "fastest_century"),
+        (r"\bfastest (?:half[- ]century|fifty|50)\b", "fastest_fifty"),
+        (r"\bmost consecutive (?:50\+|fifties|half[- ]centuries)\b", "most_consecutive_fifties"),
+        (r"\bmost runs in a (?:single )?season\b", "most_runs_season"),
+        (r"\bmost sixes in a (?:single )?season\b", "most_sixes_season"),
+        (r"\bmost wickets in a (?:single )?season\b", "most_wickets_season"),
+        (r"\bmost expensive over\b|\bmost runs in (?:a single|an) over\b", "most_expensive_over"),
+        (r"\bmost wickets in (?:a single|an) over\b", "most_wickets_over"),
+        (r"\bmost powerplay wickets\b", "most_powerplay_wickets"),
+        (r"\bmost death[- ]over wickets\b", "most_death_wickets"),
+        (r"\bmost (?:four[- ]wicket hauls?|4[- ]fers?)\b", "most_four_fers"),
+        (r"\bmost (?:five[- ]wicket hauls?|5[- ]fers?)\b", "most_five_fers"),
+        (r"\bmost maidens?\b|\bmost maiden overs?\b", "most_maidens"),
+        (r"\bmost dot balls?\b", "most_dots"),
+        (r"\bbest economy\b", "best_economy"),
+        (r"\bbest bowling(?: figures)?\b", "best_figures"),
+        (r"\bhighest strike rate\b", "highest_sr"),
+        (r"\bhighest (?:individual )?score\b", "highest_score"),
+        (r"\bmost centuries\b|\bmost 100s\b", "most_centuries"),
+        (r"\bmost (?:half[- ]centuries|fifties|50s)\b", "most_fifties"),
+        (r"\bmost sixes\b|\bmost 6s\b", "most_sixes"),
+        (r"\bmost fours\b|\bmost 4s\b", "most_fours"),
+        (r"\bmost runs\b", "most_runs"),
+        (r"\bmost wickets\b", "most_wickets"),
+        (r"\bhighest (?:team )?total\b", "highest_total"),
+        (r"\blowest (?:team )?total\b", "lowest_total"),
+        (r"\bhighest (?:successful )?(?:run )?chase\b", "highest_chase"),
+        (r"\blowest (?:successful )?defen[cs]e\b", "lowest_defence"),
+        (r"\bbiggest (?:win|victory) by runs\b", "biggest_win_runs"),
+        (r"\bbiggest (?:win|victory) by wickets\b", "biggest_win_wickets"),
+        (r"\bmost (?:ipl )?titles\b", "most_titles"),
+    ]
+    if not teams and not venue and not city and season is None:
+        has_record_cue = bool(re.search(r"\b(?:ipl|history|historical|all[- ]time|ever|record|fastest|most expensive|biggest|lowest|highest (?:team|individual|strike|successful)|most (?:centuries|fifties|maidens|titles|dot balls|powerplay|death|four|five|consecutive|runs in a|sixes in a|wickets in a))\b", low))
+        if has_record_cue:
+            for pat, rname in record_specs:
+                if re.search(pat, low):
+                    return StructuredQuery(intent="ipl_record", metric=rname, scope=scope_hist)
 
     return None

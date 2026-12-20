@@ -258,6 +258,18 @@ _VOICE_CONTROL_INTENTS = frozenset(
         "set_scope",
         "set_voice",
         "repeat_last",
+        "data_gap",
+        "matchup_context",
+        "compare_players",
+        "matchup_leader",
+        "fielding_stats",
+        "player_profile",
+        "pressure_stat",
+        "ipl_record",
+        "team_record",
+        "venue_profile",
+        "season_summary",
+        "partnership_record",
         "save_line",
         "read_saved",
         "sleep_voice",
@@ -593,6 +605,15 @@ def create_app(
         with service.lock:
             _archive, session = service.ensure_loaded()
             return service.replay_payload(session)
+
+    @app.get("/replay/briefing")
+    def get_replay_briefing(request: Request) -> dict[str, Any]:
+        """Pre-match Playing XI and active batter-vs-bowler briefing (strictly < match date)."""
+        from .intelligence import build_match_briefing
+        service = active_desk(request)
+        with service.lock:
+            _archive, session = service.ensure_loaded()
+            return build_match_briefing(session)
 
     def _load_match(
         service: _ServiceState,

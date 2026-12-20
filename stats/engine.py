@@ -1865,6 +1865,11 @@ def execute_structured_query(
             return _vikram_team_history_response(session, turn_id, q, catalog)
         return _team_history_response(session, turn_id, q, catalog)
 
+    from .intelligence import dispatch_extended_intent
+    ext_resp = dispatch_extended_intent(session, turn_id, state.snapshot_id, q, cutoff)
+    if ext_resp is not None:
+        return ext_resp
+
     if q.intent == "refuse_future":
         return StatsResponse(
             turn_id=turn_id,
