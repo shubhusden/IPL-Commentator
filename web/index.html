@@ -38,7 +38,7 @@
           <img src="/mark.svg" width="52" height="52" alt="">
         </button>
         <h1 class="vikram-title">VIKRAM</h1>
-        <p id="vikram-status" class="vikram-status" role="status" aria-live="polite">Press Space or Enable Mic. Say “Hello Vikram” after the prompt.</p>
+        <p id="vikram-status" class="vikram-status" role="status" aria-live="polite">Tap Enable Mic, then say "Hello Vikram"</p>
         <p id="vikram-meta" class="vikram-meta">Hands-free IPL replay &amp; pre-match history</p>
 
         <div id="vikram-meter" class="vikram-meter" aria-hidden="true" hidden>
@@ -58,14 +58,9 @@
         <p id="vikram-heard" class="vikram-heard"></p>
         <p id="vikram-reply" class="vikram-reply" aria-live="polite"></p>
 
-        <div class="scope-toggle vikram-scope" role="group" aria-label="History mode">
-          <button type="button" id="vikram-mode-replay" class="scope-btn active" aria-pressed="true" title="Stats strictly before the loaded match">Replay (&lt; match)</button>
-          <button type="button" id="vikram-mode-archive" class="scope-btn" aria-pressed="false" title="All IPL matches 2008–2026">Full Archive</button>
-        </div>
-
         <form id="vikram-text-form" class="vikram-text-form" aria-label="Optional typed voice command">
-          <input id="vikram-text-input" type="text" autocomplete="off" maxlength="1000"
-            placeholder='Or type: "Hello Vikram", "LSG vs MI head to head"'>
+          <input id="vikram-text-input" type="text" autocomplete="off" maxlength="300"
+            placeholder='Or type: "Hello Vikram", "Take me to CSK vs KKR 2018"'>
           <button type="submit" class="search-btn">Send</button>
         </form>
 
@@ -75,7 +70,7 @@
         </div>
       </div>
       <footer>
-        <span>Space toggles mic · Escape stops speech · Say “Help” or “Auto cues on”</span>
+        <span>Say "Hello Vikram" · "Take me to CSK vs KKR 2018" · "Next ball" · "Sources"</span>
         <a href="https://cricsheet.org/" rel="noreferrer" target="_blank">Data from cricsheet.org ↗</a>
       </footer>
     </section>

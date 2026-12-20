@@ -100,10 +100,9 @@ class VikramTurnPayload(StrictModel):
     text: str = Field(..., min_length=1, max_length=300)
     mode: Literal["replay", "archive"] = "replay"
     awake: bool = False
-    autoCues: bool = False
     pendingMatchIds: list[int] | None = Field(default=None, max_length=25)
-    lastSpoken: str | None = Field(default=None, max_length=2000)
-    lastSources: list[int] | None = Field(default=None, max_length=2000)
+    lastSpoken: str | None = Field(default=None, max_length=600)
+    lastSources: list[int] | None = Field(default=None, max_length=200)
 
 
 class StatsQueryPayload(StrictModel):
@@ -259,18 +258,6 @@ _VOICE_CONTROL_INTENTS = frozenset(
         "set_scope",
         "set_voice",
         "repeat_last",
-        "data_gap",
-        "matchup_context",
-        "compare_players",
-        "matchup_leader",
-        "fielding_stats",
-        "player_profile",
-        "pressure_stat",
-        "ipl_record",
-        "team_record",
-        "venue_profile",
-        "season_summary",
-        "partnership_record",
         "save_line",
         "read_saved",
         "sleep_voice",
@@ -607,15 +594,6 @@ def create_app(
             _archive, session = service.ensure_loaded()
             return service.replay_payload(session)
 
-    @app.get("/replay/briefing")
-    def get_replay_briefing(request: Request) -> dict[str, Any]:
-        """Pre-match Playing XI and active batter-vs-bowler briefing (strictly < match date)."""
-        from .intelligence import build_match_briefing
-        service = active_desk(request)
-        with service.lock:
-            _archive, session = service.ensure_loaded()
-            return build_match_briefing(session)
-
     def _load_match(
         service: _ServiceState,
         match_id: int,
@@ -876,7 +854,6 @@ def create_app(
                 raw_text=payload.text,
                 mode=payload.mode,
                 awake=payload.awake,
-                auto_cues=payload.autoCues,
                 pending_match_ids=payload.pendingMatchIds,
                 last_spoken=payload.lastSpoken,
                 last_sources=payload.lastSources,

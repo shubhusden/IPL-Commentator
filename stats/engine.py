@@ -671,13 +671,7 @@ def _historical_player_response(
             line = f"{name} batted in {innings_count} IPL {m_word}{filt} {scope_txt} ({runs:,} runs)."
         elif metric == "summary":
             sr_txt = f"{sr:.1f}" if sr is not None else "N/A"
-            avg_txt = f"{avg:.2f}" if avg is not None else "not out"
-            line = (
-                f"{name} {has_verb} {runs:,} runs off {balls:,} balls "
-                f"(avg {avg_txt}, SR {sr_txt}, {dismissals} out{'s' if dismissals != 1 else ''}, "
-                f"HS {hs}, {fifties} fifties, {hundreds} hundreds, {fours:,} fours, {sixes:,} sixes)"
-                f"{filt} {scope_txt} ({match_count} {m_word})."
-            )
+            line = f"{name} {has_verb} {runs:,} IPL runs off {balls:,} balls (SR {sr_txt}, {fours:,} fours, {sixes:,} sixes){filt} {scope_txt} ({match_count} {m_word})."
         else:
             line = f"{name} {has_verb} {runs:,} IPL runs{filt} {scope_txt} ({match_count} {m_word})."
 
@@ -806,13 +800,7 @@ def _historical_player_response(
         line = f"{name} bowled in {match_count} IPL {m_word}{filt} {scope_txt} ({wkts:,} wickets)."
     elif metric == "summary":
         econ_txt = f"{econ:.2f}" if econ is not None else "N/A"
-        avg_txt = f"{b_avg:.2f}" if b_avg is not None else "N/A"
-        sr_txt = f"{b_sr:.1f}" if b_sr is not None else "N/A"
-        line = (
-            f"{name} {has_verb} {wkts:,} wickets for {runs_conceded:,} in {overs} overs "
-            f"(avg {avg_txt}, econ {econ_txt}, SR {sr_txt}, best {best_figures})"
-            f"{filt} {scope_txt} ({match_count} {m_word})."
-        )
+        line = f"{name} {has_verb} {wkts:,} wickets for {runs_conceded:,} in {overs} overs (econ {econ_txt}){filt} {scope_txt} ({match_count} {m_word})."
     else:
         line = f"{name} {has_verb} {wkts:,} IPL wickets{filt} {scope_txt} ({match_count} {m_word})."
 
@@ -1618,7 +1606,7 @@ def _team_history_response(session: ReplaySession, turn_id: str, q: StructuredQu
             }
             for r in top
         ]
-        source_ids = list(dict.fromkeys(int(r["match_id"]) for r in top))
+        source_ids = [int(r["match_id"]) for r in top]
     else:
         wins1 = wins2 = ties = nr = 0
         rows = []
@@ -1876,11 +1864,6 @@ def execute_structured_query(
         if q.team and not q.team1:
             return _vikram_team_history_response(session, turn_id, q, catalog)
         return _team_history_response(session, turn_id, q, catalog)
-
-    from .intelligence import dispatch_extended_intent
-    ext_resp = dispatch_extended_intent(session, turn_id, state.snapshot_id, q, cutoff)
-    if ext_resp is not None:
-        return ext_resp
 
     if q.intent == "refuse_future":
         return StatsResponse(
