@@ -2,6 +2,10 @@
 
 **A private voice assistant for IPL commentators between deliveries.**
 
+**[Try the live demo](https://third-mic-ipl.vercel.app/)** · No sign-in, setup or API key required.
+
+The demo uses our hosted API for IPL stats and our ElevenLabs account for voice. Voice questions use the team's credits. Our API keys stay on the server.
+
 **Team El Bicho** · Subham Sai ([@shubhusden](https://github.com/shubhusden)) · [MIT code license](LICENSE) · [Design plan](docs/PLAN.md)
 
 Kolkata need 28 off five. A commentator asks, “Has anyone won from here?” Two sixes later they ask, “And now?” Third Mic checks the new score and speaks one short, sourced line into the headset.
@@ -12,9 +16,9 @@ Kolkata need 28 off five. A commentator asks, “Has anyone won from here?” Tw
 
 These are historical counts from the supplied archive. They compare exact runs needed and legal balls left, regardless of wickets.
 
-## Start here
+## Try a voice question
 
-[Open the replay desk](https://third-mic-ipl.vercel.app/). Select **Proceed**, pick a match, then select **Enter**. Allow microphone access when you tap **Talk**. The public demo uses the team's ElevenLabs credits. No sign-in or judge key is needed.
+Select **Proceed**, pick **GT v KKR · 9 April 2023** and select **Enter**. Tap **Talk**, allow microphone access and wait for **Listening**. Ask “Has anyone won from here?” and tap **Send**. Open **7 source matches** to check the answer.
 
 Browse 1,192 eligible IPL chases, step through deliveries, compare a chase to earlier matches, inspect the evidence and save lines in this tab. Voice uses ElevenAgents with Gemini 3.5 Flash Lite for question routing. FastAPI computes the answer from the IPL archive. ElevenLabs reads that exact line. The typed shortcuts work without an API key.
 
