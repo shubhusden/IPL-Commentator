@@ -202,6 +202,22 @@ _METRIC_PATTERNS: list[tuple[str, Discipline | None, str]] = [
 
 def _clean_text(raw: str) -> str:
     text = raw.replace("’", "'").replace("—", " ").replace("–", " ")
+    # Normalize common Web Speech API spaced IPL acronyms & team spelling variants.
+    for pat, repl in (
+        (r"\bl\s+s\s+g\b", "LSG"),
+        (r"\bm\s+i\b", "MI"),
+        (r"\bc\s+s\s+k\b", "CSK"),
+        (r"\bk\s+k\s+r\b", "KKR"),
+        (r"\br\s+c\s+b\b", "RCB"),
+        (r"\bs\s+r\s+h\b", "SRH"),
+        (r"\bd\s+c\b", "DC"),
+        (r"\bg\s+t\b", "GT"),
+        (r"\br\s+r\b", "RR"),
+        (r"\bp\s+b\s+k\s+s\b", "PBKS"),
+        (r"\bsupergiants?\b", "Super Giants"),
+        (r"\bknightriders\b", "Knight Riders"),
+    ):
+        text = re.sub(pat, repl, text, flags=re.I)
     text = re.sub(r"\s+", " ", text).strip()
     return text.rstrip("?.!").strip()
 
@@ -938,7 +954,24 @@ def parse_question(
         if target_intent == "match_player":
             eff_metric = metric or "summary"
         else:
-            eff_metric = metric or ("wickets" if eff_disc == "bowling" else "runs")
+            # Multi-metric / general "performed" questions return a full summary (runs, balls, avg, SR, etc.)
+            # instead of dropping requested stats like batting average!
+            is_compound_bat = bool(
+                re.search(
+                    r"\b(?:average and strike rate|strike rate and average|runs and (?:strike rate|average)|"
+                    r"historically performed|overall performance|performed against|perform against)\b",
+                    low,
+                )
+            )
+            is_compound_bowl = bool(
+                re.search(r"\b(?:wickets and economy|economy and wickets|bowling average and economy)\b", low)
+            )
+            if eff_disc == "bowling" and is_compound_bowl:
+                eff_metric = "summary"
+            elif eff_disc != "bowling" and is_compound_bat:
+                eff_metric = "summary"
+            else:
+                eff_metric = metric or ("wickets" if eff_disc == "bowling" else "runs")
 
         # Keep "total" or bare "runs" explicitly as runs (never summary) for historical queries.
         if target_intent == "player_statistics" and metric == "summary" and eff_disc == "batting" and "score" in low and "scores" not in low:

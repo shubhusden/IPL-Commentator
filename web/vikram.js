@@ -8,7 +8,7 @@ const $ = id => document.getElementById(id);
 const WAKE_RE = /\b(?:vikr[au]m|vicr[au]m|bikr[au]m|wikr[au]m|vikrm|bickr[au]m|wickr[au]m|vi\s*kram|vik\s*ram)\b/i;
 const LANG_FALLBACKS = ["en-IN", "en-US", ""];
 
-export function bindVikram({ deskFetch, onDeskSync, getMode }) {
+export function bindVikram({ deskFetch, onDeskSync, getMode, setMode }) {
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
   let rec = null;
   let sttMode = SpeechRec ? "browser" : "scribe";
@@ -361,17 +361,23 @@ export function bindVikram({ deskFetch, onDeskSync, getMode }) {
         }),
       });
       if (!res.ok) {
-        const msg = "Could not reach the replay server.";
-        $("vikram-reply").textContent = msg;
-        await speakText(msg, null, null);
+        const errBody = await res.json().catch(() => null);
+        const detail = typeof errBody?.detail === "string"
+          ? errBody.detail
+          : (res.status === 422 ? "Please shorten your question and try again." : `Server error (${res.status}). Try again.`);
+        $("vikram-reply").textContent = detail;
+        await speakText(detail, null, null);
         return;
       }
       const data = await res.json();
       awake = Boolean(data.awake);
       pendingMatchIds = (data.pendingMatches || []).map(m => Number(m.matchId));
-      if (!["stop", "repeat", "sources", "sleep"].includes(data.action)) {
-        lastSpoken = data.spoken || "";
-        lastSources = data.sourceMatchIds || [];
+      if (data.action === "set_scope" && (data.mode === "archive" || data.mode === "replay") && setMode) {
+        setMode(data.mode);
+      }
+      if (!["stop", "repeat", "sources", "sleep", "set_scope"].includes(data.action)) {
+        lastSpoken = (data.spoken || "").slice(0, 2000);
+        lastSources = (data.sourceMatchIds || []).slice(0, 1500);
       }
 
       if (data.action === "wake") beep(660, 0.09, 0.05);

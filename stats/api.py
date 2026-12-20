@@ -97,12 +97,12 @@ class VikramTurnPayload(StrictModel):
     """Voice-first Vikram assistant request (eyes-free mode)."""
 
     turnId: str = Field(..., min_length=1, max_length=128)
-    text: str = Field(..., min_length=1, max_length=300)
+    text: str = Field(..., min_length=1, max_length=1000)
     mode: Literal["replay", "archive"] = "replay"
     awake: bool = False
     pendingMatchIds: list[int] | None = Field(default=None, max_length=25)
-    lastSpoken: str | None = Field(default=None, max_length=600)
-    lastSources: list[int] | None = Field(default=None, max_length=200)
+    lastSpoken: str | None = Field(default=None, max_length=2000)
+    lastSources: list[int] | None = Field(default=None, max_length=1500)
 
 
 class StatsQueryPayload(StrictModel):

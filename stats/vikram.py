@@ -395,6 +395,41 @@ def handle_vikram_turn(
 
     low = text.lower().rstrip("?.!").strip()
 
+    # Voice scope switching (Replay strict < date vs Full Archive 2008-2026)
+    if re.search(r"\b(?:switch to|use|turn on|open|enable|go to)?\s*(?:full |entire )?archive(?: mode)?$|\ball[- ]time mode$", low):
+        return remember(
+            {
+                **_base_reply(
+                    turn_id=turn_id,
+                    action="set_scope",
+                    spoken="Switched to Full Archive, 2008 through 2026. Ask any overall IPL question.",
+                    session=session,
+                    catalog=catalog,
+                    awake=True,
+                    pending_matches=pending,
+                    understood="Scope → Full Archive (2008–2026)",
+                ),
+                "mode": "archive",
+            }
+        )
+    if re.search(r"\b(?:switch to|use|back to|return to|enable)?\s*(?:replay|pre[- ]match)(?: mode)?$", low):
+        st = session.state()
+        return remember(
+            {
+                **_base_reply(
+                    turn_id=turn_id,
+                    action="set_scope",
+                    spoken=f"Back in Replay mode, strictly before {_spoken_date(st.date)}.",
+                    session=session,
+                    catalog=catalog,
+                    awake=True,
+                    pending_matches=pending,
+                    understood=f"Scope → Replay (< {st.date})",
+                ),
+                "mode": "replay",
+            }
+        )
+
     # Sleep / Stop / Help / Repeat / Sources
     if _SLEEP_RE.match(low):
         return remember(
@@ -683,18 +718,31 @@ def handle_vikram_turn(
     ):
         session.set_query_context(resp.details["query"])
 
+    spoken_out = resp.line
+    if (
+        mode == "replay"
+        and resp.status == "ok"
+        and resp.intent in {"team_history", "player_statistics", "rivalry_leader", "team_record", "venue_profile", "ipl_record", "partnership_record"}
+        and re.search(r"\b(?:in ipl history|historically|overall)\b", low)
+        and not re.search(r"\b(?:prior to|before (?:today|this|the)|up ?to|until)\b", low)
+    ):
+        spoken_out += f" (Replay cutoff before {st.date}. Say switch to archive for 2008 to 2026.)"
+
     return remember(
-        _base_reply(
-            turn_id=turn_id,
-            action="query",
-            spoken=resp.line,
-            session=session,
-            catalog=catalog,
-            awake=True,
-            status=resp.status,
-            source_match_ids=resp.source_match_ids,
-            pending_matches=[],
-            understood=resp.details.get("understood"),
-            stats_response=resp,
-        )
+        {
+            **_base_reply(
+                turn_id=turn_id,
+                action="query",
+                spoken=spoken_out,
+                session=session,
+                catalog=catalog,
+                awake=True,
+                status=resp.status,
+                source_match_ids=resp.source_match_ids,
+                pending_matches=[],
+                understood=resp.details.get("understood"),
+                stats_response=resp,
+            ),
+            "mode": mode,
+        }
     )

@@ -58,9 +58,14 @@
         <p id="vikram-heard" class="vikram-heard"></p>
         <p id="vikram-reply" class="vikram-reply" aria-live="polite"></p>
 
+        <div class="scope-toggle vikram-scope" role="group" aria-label="History mode">
+          <button type="button" id="vikram-mode-replay" class="scope-btn active" aria-pressed="true" title="Stats strictly before the loaded match">Replay (&lt; match)</button>
+          <button type="button" id="vikram-mode-archive" class="scope-btn" aria-pressed="false" title="All IPL matches 2008–2026">Full Archive</button>
+        </div>
+
         <form id="vikram-text-form" class="vikram-text-form" aria-label="Optional typed voice command">
-          <input id="vikram-text-input" type="text" autocomplete="off" maxlength="300"
-            placeholder='Or type: "Hello Vikram", "Take me to CSK vs KKR 2018"'>
+          <input id="vikram-text-input" type="text" autocomplete="off" maxlength="1000"
+            placeholder='Or type: "Hello Vikram", "LSG vs MI head to head"'>
           <button type="submit" class="search-btn">Send</button>
         </form>
 

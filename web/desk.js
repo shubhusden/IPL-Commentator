@@ -506,10 +506,17 @@ function isWinnerQuestion(input) {
 }
 function setMode(next) {
   mode = next === "archive" ? "archive" : "replay";
-  $("mode-replay").classList.toggle("active", mode === "replay");
-  $("mode-replay").setAttribute("aria-pressed", String(mode === "replay"));
-  $("mode-archive").classList.toggle("active", mode === "archive");
-  $("mode-archive").setAttribute("aria-pressed", String(mode === "archive"));
+  for (const [rId, aId] of [["mode-replay", "mode-archive"], ["vikram-mode-replay", "vikram-mode-archive"]]) {
+    const rb = $(rId), ab = $(aId);
+    if (rb) {
+      rb.classList.toggle("active", mode === "replay");
+      rb.setAttribute("aria-pressed", String(mode === "replay"));
+    }
+    if (ab) {
+      ab.classList.toggle("active", mode === "archive");
+      ab.setAttribute("aria-pressed", String(mode === "archive"));
+    }
+  }
   toast(mode === "archive" ? "Archive mode · full IPL dataset through May 2026" : "Replay mode · strictly before this match date");
 }
 function show(response,label) {
@@ -884,6 +891,7 @@ window.addEventListener("popstate", () => {
 const vikram = bindVikram({
   deskFetch,
   getMode: () => mode,
+  setMode,
   onDeskSync: data => {
     current = data.desk;
     if(data.matchChanged || data.activeMatchId !== teamHistory?.matchId){
@@ -900,6 +908,8 @@ const vikram = bindVikram({
   },
 });
 
+$("vikram-mode-replay").onclick = () => setMode("replay");
+$("vikram-mode-archive").onclick = () => setMode("archive");
 $("nav-voice").onclick = () => setPage("vikram");
 $("btn-open-desk").onclick = async () => {
   vikram.pauseForVisualDesk();

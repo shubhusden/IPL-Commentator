@@ -360,6 +360,8 @@ th:first-child,td:first-child{text-align:left}
 .vikram-mic-cta{height:46px;padding:0 28px;font-size:15px;border-radius:12px}
 .vikram-heard{min-height:20px;font:13px var(--mono);color:#9db2b4;max-width:620px;position:relative}
 .vikram-reply{min-height:30px;max-width:680px;font-size:clamp(17px,1.9vw,21px);line-height:1.35;color:var(--lime);font-weight:500;position:relative}
+.vikram-scope{position:relative;margin-top:2px}
+.vikram-scope #vikram-mode-archive.active{background:#35241e;color:var(--orange)}
 .vikram-text-form{width:min(580px,100%);background:#0b1316cc;border:1px solid #3d4f55;border-radius:12px;padding:5px 5px 5px 14px;gap:8px;position:relative}
 .vikram-text-form:focus-within{border-color:var(--lime)}
 #vikram-text-input{flex:1;min-width:0;border:0;background:none;outline:none;color:var(--ink);height:36px;font-size:14px}
