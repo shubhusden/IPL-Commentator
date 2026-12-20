@@ -297,18 +297,24 @@ th:first-child,td:first-child{text-align:left}
 .vikram-orb{
   position:relative;width:136px;height:136px;border-radius:50%;padding:0;
   background:radial-gradient(circle,#1e2e2b 0%,#10191c 70%);
-  border:2px solid #3c4f53;margin:10px 0 4px;cursor:default;
+  border:2px solid #3c4f53;margin:10px 0 4px;cursor:pointer;
 }
-.vikram-orb:hover:not(:disabled){background:radial-gradient(circle,#1e2e2b 0%,#10191c 70%)}
+.vikram-orb:hover:not(:disabled){background:radial-gradient(circle,#243834 0%,#10191c 70%)}
+.vikram-orb:focus-visible{outline:2px solid var(--lime);outline-offset:4px}
 .orb-ring{position:absolute;inset:-10px;border-radius:50%;border:1.5px solid transparent;pointer-events:none}
 .orb-ring-b{inset:-22px}
-.vikram-orb[data-phase="listening"]{border-color:var(--lime);box-shadow:0 0 40px #c8fc5d35}
-.vikram-orb[data-phase="listening"] .orb-ring-a{border-color:#c8fc5d66}
+.vikram-orb[data-phase="listening"],.vikram-orb[data-phase="recording"]{border-color:var(--lime);box-shadow:0 0 40px #c8fc5d35}
+.vikram-orb[data-phase="listening"] .orb-ring-a,.vikram-orb[data-phase="recording"] .orb-ring-a{border-color:#c8fc5d66}
+.vikram-orb[data-phase="recording"]{border-color:var(--orange);box-shadow:0 0 44px #ff7b4744}
+.vikram-orb[data-phase="recording"] .orb-ring-a{border-color:#ff7b4777}
 .vikram-orb[data-phase="thinking"]{border-color:#91e2d7;box-shadow:0 0 36px #91e2d733}
 .vikram-orb[data-phase="speaking"]{border-color:var(--lime);box-shadow:0 0 56px #c8fc5d55}
 .vikram-orb[data-phase="speaking"] .orb-ring-a{border-color:#c8fc5d88}
 .vikram-orb[data-phase="speaking"] .orb-ring-b{border-color:#c8fc5d33}
 .vikram-orb[data-phase="error"]{border-color:var(--orange)}
+.vikram-meter{width:min(280px,80%);height:6px;border-radius:99px;background:#1a272b;overflow:hidden;border:1px solid #304146;position:relative}
+#vikram-meter-fill{display:block;height:100%;width:0%;border-radius:99px;background:linear-gradient(90deg,#78e0c9,var(--lime));transition:width 60ms linear}
+.vikram-hint{max-width:560px;font:13px/1.45 var(--mono);color:#ffd2bf;background:#352019d9;border:1px solid #7f442e;border-radius:10px;padding:10px 14px;position:relative}
 .vikram-title{font:italic clamp(44px,6vw,68px)/1 var(--display);letter-spacing:1.2px;position:relative}
 .vikram-status{font-size:clamp(18px,2vw,22px);font-weight:600;color:var(--ink);position:relative}
 .vikram-meta{font:12px var(--mono);color:var(--muted);letter-spacing:.4px;position:relative}

@@ -32,7 +32,7 @@
       <div class="vikram-card">
         <div class="welcome-glow" aria-hidden="true"></div>
         <span class="flag"><i></i>No Screens Needed · Voice First</span>
-        <button type="button" id="vikram-orb" class="vikram-orb" data-phase="sleeping" aria-label="Vikram voice state orb">
+        <button type="button" id="vikram-orb" class="vikram-orb" data-phase="sleeping" aria-label="Tap to enable microphone or wake Vikram">
           <span class="orb-ring orb-ring-a" aria-hidden="true"></span>
           <span class="orb-ring orb-ring-b" aria-hidden="true"></span>
           <img src="/mark.svg" width="52" height="52" alt="">
@@ -41,14 +41,20 @@
         <p id="vikram-status" class="vikram-status" role="status" aria-live="polite">Tap Enable Mic, then say "Hello Vikram"</p>
         <p id="vikram-meta" class="vikram-meta">Hands-free IPL replay &amp; pre-match history</p>
 
+        <div id="vikram-meter" class="vikram-meter" aria-hidden="true" hidden>
+          <span id="vikram-meter-fill"></span>
+        </div>
+
         <div class="vikram-controls">
           <button type="button" id="vikram-mic-btn" class="primary vikram-mic-cta" aria-pressed="false">
             <span id="vikram-mic-label">Enable Mic</span>
           </button>
           <button type="button" id="vikram-stop" class="outline" disabled>Stop</button>
           <button type="button" id="vikram-repeat" class="outline" disabled>Repeat</button>
+          <button type="button" id="vikram-copy-url" class="outline" hidden>Copy link for Chrome</button>
         </div>
 
+        <p id="vikram-hint" class="vikram-hint" role="alert" hidden></p>
         <p id="vikram-heard" class="vikram-heard"></p>
         <p id="vikram-reply" class="vikram-reply" aria-live="polite"></p>
 

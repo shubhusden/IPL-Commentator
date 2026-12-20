@@ -724,6 +724,7 @@ def create_app(
         return {
             "configured": all((key, agent, default_voice)),
             "vikramConfigured": bool(key and vikram_id),
+            "sttConfigured": bool(key),
         }
 
     @app.post("/voice/turn")
@@ -768,6 +769,10 @@ def create_app(
     @voice.post("/audio")
     def play_audio(request: Request, payload: Playback):
         return getattr(request.state, "voice", speech).play(payload)
+
+    @voice.post("/transcribe")
+    async def transcribe_audio(request: Request):
+        return await getattr(request.state, "voice", speech).transcribe(request)
 
     @voice.post("/lookup")
     def voice_lookup(request: Request, payload: StatsQueryPayload):

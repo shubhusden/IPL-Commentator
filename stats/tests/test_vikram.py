@@ -126,3 +126,21 @@ def test_vikram_one_shot_wake_and_sleep_and_stop(client):
     asleep = _turn(client, "go to sleep", awake=True)
     assert asleep["action"] == "sleep"
     assert asleep["awake"] is False
+
+
+def test_vikram_fuzzy_wake_and_speech_status(client):
+    for heard in ("hello vicram", "hi, bikram", "hey wikram"):
+        res = _turn(client, heard)
+        assert res["action"] == "wake", heard
+        assert res["awake"] is True
+
+    status = client.get("/speech/status")
+    assert status.status_code == 200
+    body = status.json()
+    assert "sttConfigured" in body
+    assert "vikramConfigured" in body
+    assert "configured" in body
+
+    # Without ELEVENLABS_API_KEY configured, /speech/transcribe enforces same-origin & fails cleanly (503).
+    bad_origin = client.post("/speech/transcribe", content=b"1234", headers={"Content-Type": "audio/webm"})
+    assert bad_origin.status_code == 403

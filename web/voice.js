@@ -9,7 +9,7 @@ if(location.hash.startsWith("#judge=")) history.replaceState(null,"",location.pa
 let replayState = "";
 export async function deskFetch(path, options={}) {
   const headers = new Headers(options.headers);
-  if(replayState && (path.startsWith("/replay/") || ["/stats/query","/speech/lookup","/speech/audio"].includes(path))){
+  if(replayState && (path.startsWith("/replay/") || ["/stats/query","/speech/lookup","/speech/audio","/voice/turn"].includes(path))){
     headers.set("X-Replay-State",replayState);
   }
   const response = await fetch(path,{...options,headers,redirect:"error"});
@@ -265,7 +265,8 @@ export function bindVoice({begin,lookup,isWinnerQuestion,showTrials,icon}) {
   }
   $("mark-fact").onclick=markFact;
   document.addEventListener("keydown",e=>{
-    if(e.ctrlKey||e.metaKey||e.altKey||$("modal").open||e.target.matches("input,textarea,select,[contenteditable]")) return;
+    const vikramPage=$("page-vikram");
+    if((vikramPage && !vikramPage.hidden) || e.ctrlKey||e.metaKey||e.altKey||$("modal").open||e.target.matches("input,textarea,select,[contenteditable]")) return;
     if(e.code==="KeyF") markFact();
     if(e.code==="KeyV" || (e.code==="Space"&&!e.target.closest("button"))){
       e.preventDefault();

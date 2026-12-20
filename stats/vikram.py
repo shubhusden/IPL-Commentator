@@ -44,12 +44,13 @@ _MONTHS: dict[str, int] = {
     "dec": 12, "december": 12,
 }
 
+_WAKE_TOKEN = r"(?:vikr[au]m|vicr[au]m|bikr[au]m|wikr[au]m|vikrm|bickr[au]m|wickr[au]m|vi\s*kram|vik\s*ram)"
 _WAKE_RE = re.compile(
-    r"^(?:(?:hello|hey|hi|yo|ok|okay|wake up)\s+)?vikram\b[,\s.!?:-]*",
+    rf"^(?:(?:hello|hey|hi|yo|ok|okay|wake up)[,\s]+)?{_WAKE_TOKEN}\b[,\s.!?:-]*",
     re.I,
 )
 _SLEEP_RE = re.compile(
-    r"^(?:go to sleep|sleep(?: now| vikram)?|bye(?: vikram)?|goodbye(?: vikram)?|good ?night(?: vikram)?|stand by)$",
+    rf"^(?:go to sleep|sleep(?: now| {_WAKE_TOKEN})?|bye(?: {_WAKE_TOKEN})?|goodbye(?: {_WAKE_TOKEN})?|good ?night(?: {_WAKE_TOKEN})?|stand by)$",
     re.I,
 )
 _STOP_RE = re.compile(
