@@ -3,121 +3,205 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#0b1113">
+  <meta name="theme-color" content="#0b1012">
   <title>Third Mic · IPL Replay Desk</title>
   <link rel="stylesheet" href="/desk.css">
   <link rel="icon" href="/mark.svg">
   <script type="module" src="/desk.js"></script>
 </head>
 <body>
-  <header><nav class="wrap" aria-label="Desk tools">
-    <div class="brand"><img src="/mark.svg" width="34" height="34" alt="">THIRD MIC</div>
-    <span class="product">Replay desk</span>
-    <div class="tools">
-      <button class="icon" id="keys" aria-label="Keyboard shortcuts" title="Keyboard shortcuts" data-icon="keys"></button>
-      <button id="library" class="outline" data-icon="archive" disabled>Match library</button>
-    </div>
-  </nav></header>
-  <main class="wrap">
-    <div id="banner" role="alert" hidden><span></span><button id="retry">Reconnect</button></div>
-    <div id="loader" role="status"><img src="/mark.svg" alt="" width="48"> Loading IPL archive…</div>
-    <div id="desk" hidden>
-      <section class="score panel" aria-label="Replay scoreboard">
-        <div class="scene">
-          <div class="matchline">
-            <span class="flag"><i></i>Replay</span>
-            <h1 id="match"></h1>
-            <span id="meta"></span>
-            <button id="scorecard" data-icon="card">Scorecard</button>
-          </div>
-          <div class="figures" aria-live="polite" aria-atomic="true">
-            <div class="scoreline">
-              <div id="team" class="label"></div>
-              <div class="scorevalue"><strong id="score"></strong><span id="overs"></span></div>
-            </div>
-            <div class="need">
-              <div class="label" id="equation"></div>
-              <div id="need"></div>
-            </div>
-            <div class="current">
-              <div id="over-label" class="label"></div>
-              <div id="dots" class="dots"></div>
-            </div>
-          </div>
-          <div id="players"></div>
-        </div>
-        <div class="transport">
-          <div class="controls">
-            <button id="reset" class="icon" title="Return to starting point (R)" aria-label="Reset replay" data-icon="reset"></button>
-            <button id="prev" class="icon" title="Previous delivery (←)" aria-label="Previous delivery" data-icon="prev"></button>
-            <button id="play" class="icon" title="Play (Space)" aria-label="Play replay" data-icon="play"></button>
-            <button id="next" class="primary" title="Next delivery (→)">Next ball<span data-icon="next"></span></button>
-          </div>
-          <div class="scrub">
-            <span id="position"></span>
-            <input id="timeline" type="range" min="0" max="120" step="1" value="0" aria-label="Seek to legal ball">
-            <span>20.0</span>
-          </div>
-          <button id="speed" aria-label="Playback speed, 1 times">1×</button>
-        </div>
-      </section>
-
-      <div class="workspace">
-        <section class="panel insights" aria-label="Commentary assistant">
-          <div class="panel-title">
-            <h2><img src="/mark.svg" width="24" alt=""> Third Mic</h2>
-            <div class="tools">
-              <button id="copy" class="icon" title="Copy line" aria-label="Copy line" data-icon="copy"></button>
-              <button id="pin" class="icon" title="Save line" aria-label="Save line" data-icon="pin"></button>
-              <button id="saved" class="small outline">Saved <span id="pin-count">0</span></button>
-            </div>
-          </div>
-          <div id="result" aria-live="polite">
-            <div id="query-label"></div>
-            <div id="answer"></div>
-            <div id="sources">
-              <button id="proof" data-icon="layers"></button>
-              <button id="follow" hidden>How did he finish? ↗</button>
-            </div>
-          </div>
-          <div class="ask-zone">
-            <div class="chips" id="chips">
-              <button data-intent="chase_history">Chase history</button>
-              <button data-intent="head_to_head">Head to head</button>
-              <button data-intent="recent">Last six</button>
-              <button data-intent="venue">Venue</button>
-              <button data-intent="cue" data-icon="bolt">Give me a line</button>
-            </div>
-            <form id="ask">
-              <span data-icon="search"></span>
-              <input aria-label="Ask a stats question" id="question" maxlength="200" autocomplete="off" placeholder="Ask a stat, e.g. Rinku vs Dayal">
-              <button type="button" id="examples" class="icon" title="Show supported questions" aria-label="Show supported questions" data-icon="help"></button>
-              <button type="button" id="cancel" class="small outline" title="Cancel question (Esc)">Cancel</button>
-              <button class="send" aria-label="Ask" data-icon="arrow"></button>
-            </form>
-          </div>
-        </section>
-
-        <section class="panel tracker" aria-label="Chase tracker">
-          <div class="panel-title">
-            <h2>Chase tracker</h2>
-            <span class="label" id="rate"></span>
-          </div>
-          <div class="chart-top"><span id="bar-label">Runs per over</span><span><i></i> Wicket</span></div>
-          <div id="chart" aria-label="Runs by over"></div>
-          <div class="axis"><span>1</span><span>5</span><span>10</span><span>15</span><span>20</span></div>
-          <div class="log-top">
-            <h3>Last deliveries</h3>
-            <button id="log" class="link">View all ↗</button>
-          </div>
-          <div id="deliveries"></div>
-        </section>
+  <header>
+    <nav class="wrap" aria-label="Desk tools">
+      <button type="button" class="brand" id="brand-home" aria-label="Third Mic home">
+        <img src="/mark.svg" width="34" height="34" alt="">THIRD MIC
+      </button>
+      <span class="product">Replay desk</span>
+      <div class="tools">
+        <button type="button" id="nav-back" class="outline" hidden></button>
+        <button type="button" class="icon" id="keys" aria-label="Keyboard shortcuts" title="Keyboard shortcuts" data-icon="keys" hidden></button>
       </div>
-      <footer><span id="coverage"></span><a href="https://cricsheet.org/" rel="noreferrer" target="_blank">Data from cricsheet.org ↗</a></footer>
-    </div>
+    </nav>
+  </header>
+
+  <main class="wrap">
+    <div id="banner" role="alert" hidden><span></span><button type="button" id="retry">Reconnect</button></div>
+
+    <!-- PAGE 1: WELCOME -->
+    <section id="page-welcome" class="stage" aria-label="Welcome">
+      <div class="welcome-card">
+        <div class="welcome-glow" aria-hidden="true"></div>
+        <span class="flag"><i></i>Historical IPL Replay</span>
+        <img src="/mark.svg" class="welcome-mark" width="68" height="68" alt="">
+        <h1 class="welcome-title">THIRD MIC</h1>
+        <p class="welcome-motto">The right IPL stat between every ball — zero dead air, zero spoilers.</p>
+        <button type="button" id="btn-proceed" class="primary welcome-cta">
+          Proceed <span data-icon="arrow"></span>
+        </button>
+        <p class="welcome-meta">2008–2026 Cricsheet ball-by-ball archive · Text replay mode</p>
+      </div>
+      <footer>
+        <span id="welcome-coverage">IPL ball-by-ball replay</span>
+        <a href="https://cricsheet.org/" rel="noreferrer" target="_blank">Data from cricsheet.org ↗</a>
+      </footer>
+    </section>
+
+    <!-- PAGE 2: MATCH SEARCH -->
+    <section id="page-search" class="stage" aria-label="Search for a match" hidden>
+      <div class="search-card">
+        <span class="flag"><i></i>Step 2 · Pick a Match</span>
+        <h1 class="search-heading">Choose your replay</h1>
+        <p class="search-sub">Select a specific IPL game to open the final two overs played and pre-match rivalry history.</p>
+
+        <button type="button" id="btn-search-toggle" class="search-cta" aria-expanded="true" aria-controls="search-panel">
+          <span data-icon="search"></span>
+          Search for a specific match
+        </button>
+
+        <div id="search-panel" class="search-panel">
+          <form id="search-form" role="search">
+            <span data-icon="search"></span>
+            <input id="match-search-input" type="text" autocomplete="off"
+              role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="search-results"
+              placeholder="e.g. GT vs KKR 2023, MI CSK, Wankhede, 1359487">
+            <button type="button" id="btn-search-clear" class="icon" aria-label="Clear search" data-icon="close" hidden></button>
+            <button type="submit" id="btn-search-go" class="search-btn">Search</button>
+          </form>
+
+          <div id="search-results" class="search-results" role="listbox" aria-label="Matching IPL matches"></div>
+        </div>
+
+        <div class="enter-bar">
+          <div id="selected-preview" class="selected-preview">No match selected yet</div>
+          <button type="button" id="btn-enter-match" class="primary enter-cta" disabled>
+            Enter <span data-icon="arrow"></span>
+          </button>
+        </div>
+      </div>
+      <footer>
+        <span id="search-coverage">Loading match archive…</span>
+        <a href="https://cricsheet.org/" rel="noreferrer" target="_blank">Data from cricsheet.org ↗</a>
+      </footer>
+    </section>
+
+    <!-- PAGE 3: REPLAY DESK -->
+    <section id="page-desk" hidden aria-label="Replay desk">
+      <div id="loader" role="status" hidden><img src="/mark.svg" alt="" width="48"> Loading replay…</div>
+
+      <div id="desk-content" hidden>
+        <section class="score panel" aria-label="Replay scoreboard">
+          <div class="scene">
+            <div class="matchline">
+              <span class="flag"><i></i>Replay</span>
+              <h1 id="match"></h1>
+              <span id="meta"></span>
+              <button type="button" id="scorecard" data-icon="card">Scorecard</button>
+            </div>
+            <div class="figures" aria-live="polite" aria-atomic="true">
+              <div class="scoreline">
+                <div id="team" class="label"></div>
+                <div class="scorevalue"><strong id="score"></strong><span id="overs"></span></div>
+              </div>
+              <div class="need">
+                <div class="label" id="equation"></div>
+                <div id="need"></div>
+              </div>
+              <div class="current two-overs" id="last-two-overs" aria-label="Last two overs played"></div>
+            </div>
+            <div id="players"></div>
+          </div>
+          <div class="transport">
+            <div class="controls">
+              <button type="button" id="reset" class="icon" title="Return to starting point (R)" aria-label="Reset replay" data-icon="reset"></button>
+              <button type="button" id="prev" class="outline step-btn" title="Previous ball bowled (←)" aria-label="Previous ball">
+                <span data-icon="prev"></span>Prev
+              </button>
+              <button type="button" id="play" class="icon" title="Play (Space)" aria-label="Play replay" data-icon="play"></button>
+              <button type="button" id="next" class="primary step-btn" title="Next ball bowled (→)" aria-label="Next ball">
+                Next<span data-icon="next"></span>
+              </button>
+            </div>
+            <div class="scrub">
+              <span id="position"></span>
+              <input id="timeline" type="range" min="0" max="120" step="1" value="0" aria-label="Seek to legal ball">
+              <span>20.0</span>
+            </div>
+            <button type="button" id="speed" aria-label="Playback speed, 1 times">1×</button>
+          </div>
+        </section>
+
+        <div class="workspace">
+          <!-- LEFT: CHATBOT (stays where it is) -->
+          <section class="panel insights" aria-label="Commentary assistant">
+            <div class="panel-title">
+              <h2><img src="/mark.svg" width="24" alt=""> Third Mic</h2>
+              <div class="tools">
+                <button type="button" id="copy" class="icon" title="Copy line" aria-label="Copy line" data-icon="copy"></button>
+                <button type="button" id="pin" class="icon" title="Save line" aria-label="Save line" data-icon="pin"></button>
+                <button type="button" id="saved" class="small outline">Saved <span id="pin-count">0</span></button>
+              </div>
+            </div>
+            <div id="result" aria-live="polite">
+              <div id="query-label"></div>
+              <div id="answer"></div>
+              <div id="sources">
+                <button type="button" id="proof" data-icon="layers"></button>
+                <button type="button" id="follow" hidden>How did he finish? ↗</button>
+              </div>
+            </div>
+            <div class="ask-zone">
+              <div class="chips" id="chips">
+                <button type="button" data-intent="chase_history">Chase history</button>
+                <button type="button" data-intent="head_to_head">Head to head</button>
+                <button type="button" data-intent="recent">Last six</button>
+                <button type="button" data-intent="venue">Venue</button>
+                <button type="button" data-intent="cue" data-icon="bolt">Give me a line</button>
+              </div>
+              <form id="ask">
+                <span data-icon="search"></span>
+                <input aria-label="Ask a stats question" id="question" maxlength="200" autocomplete="off" placeholder="Ask a stat, e.g. Rinku vs Dayal">
+                <button type="button" id="examples" class="icon" title="Show supported questions" aria-label="Show supported questions" data-icon="help"></button>
+                <button type="button" id="cancel" class="small outline" title="Cancel question (Esc)">Cancel</button>
+                <button type="submit" class="send" aria-label="Ask" data-icon="arrow"></button>
+              </form>
+            </div>
+          </section>
+
+          <!-- RIGHT: PRIOR TEAM HISTORY BOX (+ compact tracker below) -->
+          <section class="panel history-panel" aria-label="Prior team head-to-head history">
+            <div class="panel-title">
+              <h2>Team History</h2>
+              <span class="label" id="history-cutoff"></span>
+            </div>
+            <div id="history-summary" class="history-summary"></div>
+            <p id="history-note" class="history-note" hidden></p>
+            <div id="history-list" class="history-list" aria-live="polite"></div>
+
+            <div class="tracker-compact">
+              <div class="log-top">
+                <span class="label" id="bar-label">Runs per over</span>
+                <span class="label" id="rate"></span>
+              </div>
+              <div id="chart" aria-label="Runs by over"></div>
+              <div class="axis"><span>1</span><span>5</span><span>10</span><span>15</span><span>20</span></div>
+              <div class="log-top log-foot">
+                <h3>Last deliveries</h3>
+                <button type="button" id="log" class="link">View all ↗</button>
+              </div>
+              <div id="deliveries"></div>
+            </div>
+          </section>
+        </div>
+
+        <footer>
+          <span id="coverage"></span>
+          <a href="https://cricsheet.org/" rel="noreferrer" target="_blank">Data from cricsheet.org ↗</a>
+        </footer>
+      </div>
+    </section>
   </main>
+
   <dialog id="modal" aria-labelledby="modal-title">
-    <div class="modal-head"><h2 id="modal-title"></h2><button class="icon" id="close" aria-label="Close" data-icon="close"></button></div>
+    <div class="modal-head"><h2 id="modal-title"></h2><button type="button" class="icon" id="close" aria-label="Close" data-icon="close"></button></div>
     <div id="content"></div>
   </dialog>
   <div id="toast" role="status" hidden></div>

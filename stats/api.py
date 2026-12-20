@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .loader import IPLArchive, load_archive
 from fastapi.staticfiles import StaticFiles
 
-from .console import extra_query, match_catalog, scorecard
+from .console import extra_query, match_catalog, scorecard, team_head_to_head
 from .models import ReplayState, StatsRequest, StatsResponse
 from .names import spoken_player_name
 from .queries import execute_query
@@ -47,6 +47,7 @@ class LoadMatchPayload(StrictModel):
     matchId: int = Field(..., gt=0)
     notation: str | None = Field(default=None, min_length=3, max_length=8)
     cursor: int | None = Field(default=None, ge=0)
+    openLastTwoOvers: bool = False
 
     @model_validator(mode="after")
     def check_position_args(self) -> LoadMatchPayload:
@@ -281,6 +282,23 @@ def create_app(
                 items = [m for m in items if any(needle in str(m[k] or "").casefold() for k in keys)]
             return {"matches": items[:limit], "total": len(items), "attribution": ATTRIBUTION_TEXT}
 
+    @app.get("/matches/{match_id}/team-history")
+    def get_team_history(
+        match_id: int,
+        limit: int = Query(default=25, ge=1, le=100),
+    ) -> dict[str, Any]:
+        with service.lock:
+            archive, _session = service.ensure_loaded()
+            if match_id not in service.catalog:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Match {match_id} not found or lacks standard two innings.",
+                )
+            history = team_head_to_head(archive, match_id, limit=limit)
+            if history is None:
+                raise HTTPException(status_code=404, detail=f"Match {match_id} not found.")
+            return history
+
     @app.get("/replay/state")
     def get_replay_state() -> dict[str, Any]:
         with service.lock:
@@ -301,6 +319,18 @@ def create_app(
                 candidate.load_match(payload.matchId, cursor=payload.cursor or 0)
                 if payload.notation is not None:
                     candidate.seek_to_notation(payload.notation)
+                elif payload.cursor is None and payload.openLastTwoOvers:
+                    if payload.matchId == 1359487:
+                        candidate.seek_to_notation("19.1")
+                    elif payload.matchId == 1304086:
+                        candidate.seek_to_notation("19.0")
+                    else:
+                        inn2 = archive.get_innings_deliveries(payload.matchId, innings=2)
+                        max_legal = inn2[-1].legal_ball_number if inn2 else 0
+                        open_over = max(0, (max_legal - 1) // 6 - 1)
+                        # Open two overs before the finish while hiding final balls & outcome.
+                        if open_over > 0:
+                            candidate.seek_to_notation(f"{open_over}.0")
                 session = service.session = candidate
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc

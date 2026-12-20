@@ -296,3 +296,42 @@ def test_rejects_extra_fields_bad_inputs_and_unknown_intent(client):
         == 422
     )
     assert client.post("/replay/reset", json={"notation": "19.1"}).status_code == 200
+
+
+def test_team_history_and_open_last_two_overs(client):
+    # GT vs KKR (1359487, 2023-04-09) -> 1 prior meeting (1304081, GT won)
+    h1 = client.get("/matches/1359487/team-history")
+    assert h1.status_code == 200
+    b1 = h1.json()
+    assert b1["played"] == 1
+    assert b1["cutoffDate"] == "2023-04-09"
+    assert [m["matchId"] for m in b1["meetings"]] == [1304081]
+    assert all(m["date"] < "2023-04-09" for m in b1["meetings"])
+
+    # MI vs CSK 2019 final (1181768) -> 27 prior meetings (MI 16, CSK 11)
+    h2 = client.get("/matches/1181768/team-history").json()
+    assert h2["played"] == 27
+    assert {h2["team1"]["code"]: h2["team1"]["wins"], h2["team2"]["code"]: h2["team2"]["wins"]} == {"MI": 16, "CSK": 11}
+    assert all(m["date"] < "2019-05-12" and m["matchId"] != 1181768 for m in h2["meetings"])
+    assert all(m["result"] != "won by 1 wickets" for m in h2["meetings"])
+
+    # GT vs RCB 2026 final (1535465) unites Royal Challengers Bangalore & Bengaluru
+    h3 = client.get("/matches/1535465/team-history").json()
+    assert h3["played"] == 9
+    assert "Royal Challengers Bangalore" in h3["includesRenamed"]
+
+    # Unknown match ID -> 404
+    assert client.get("/matches/99999999/team-history").status_code == 404
+
+    # openLastTwoOvers opens featured matches at demo points & other matches 2 overs from end without total_deliveries
+    l1 = client.post("/replay/load", json={"matchId": 1359487, "openLastTwoOvers": True}).json()
+    assert l1["replay"]["overs_notation"] == "19.1"
+    assert "total_deliveries" not in l1["replay"]
+
+    l2 = client.post("/replay/load", json={"matchId": 1304086, "openLastTwoOvers": True}).json()
+    assert l2["replay"]["overs_notation"] == "19.0"
+
+    l3 = client.post("/replay/load", json={"matchId": 1181768, "openLastTwoOvers": True}).json()
+    assert l3["replay"]["overs_notation"] == "18.0"
+    assert l3["replay"]["is_innings_complete"] is False
+    assert l3["replay"]["outcome"] is None

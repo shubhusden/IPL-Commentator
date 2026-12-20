@@ -9,6 +9,16 @@ TEAM_CODES = {
     "Rising Pune Supergiants": "RPS", "Rising Pune Supergiant": "RPS",
     "Sunrisers Hyderabad": "SRH", "Pune Warriors": "PWI",
 }
+CANONICAL_TEAM = {
+    "Royal Challengers Bangalore": "Royal Challengers Bengaluru",
+    "Royal Challengers Bengaluru": "Royal Challengers Bengaluru",
+    "Delhi Daredevils": "Delhi Capitals",
+    "Delhi Capitals": "Delhi Capitals",
+    "Kings XI Punjab": "Punjab Kings",
+    "Punjab Kings": "Punjab Kings",
+    "Rising Pune Supergiants": "Rising Pune Supergiant",
+    "Rising Pune Supergiant": "Rising Pune Supergiant",
+}
 # Editorial display aliases only. Queries use the original scorebook identities.
 DISPLAY = {
     "RK Singh": "Rinku Singh", "UT Yadav": "Umesh Yadav", "M Jansen": "Marco Jansen",
@@ -124,3 +134,107 @@ def extra_query(session, request, catalog):
         line = f"{bowler['name']} has {bowler['wickets']} for {bowler['runs']} in {bowler['overs']} overs."
     return StatsResponse(**response, status="ok", line=line, source_match_ids=[state.match_id],
                          details=dict(rows=[dict(**source, summary=proof)], note="Current chase · played balls only."))
+
+
+def _clean_result(text: str | None) -> str:
+    raw = str(text or "").strip()
+    if raw == "won by 1 wickets":
+        return "won by 1 wicket"
+    if raw == "won by 1 runs":
+        return "won by 1 run"
+    return raw
+
+
+def team_head_to_head(archive, match_id: int, limit: int = 25) -> dict | None:
+    """Return prior meetings between the two franchises strictly before match_id's date.
+
+    Combines confirmed IPL franchise renames (RCB, DC, PBKS, RPS) while keeping
+    distinct franchises (e.g., Deccan Chargers vs Sunrisers Hyderabad) separate.
+    Never includes the active match, same-day games, or future dates.
+    """
+    import polars as pl
+
+    target_df = archive.matches.filter(pl.col("match_id") == match_id)
+    if target_df.is_empty():
+        return None
+    target = target_df.row(0, named=True)
+    cutoff = str(target["date"])
+    t1_raw, t2_raw = str(target["team1"]), str(target["team2"])
+    t1_canon = CANONICAL_TEAM.get(t1_raw, t1_raw)
+    t2_canon = CANONICAL_TEAM.get(t2_raw, t2_raw)
+    pair = [t1_canon, t2_canon]
+
+    prior_df = (
+        archive.matches.with_columns(
+            [
+                pl.col("team1").replace(CANONICAL_TEAM).alias("_c1"),
+                pl.col("team2").replace(CANONICAL_TEAM).alias("_c2"),
+                pl.col("winner").replace(CANONICAL_TEAM).alias("_cw"),
+            ]
+        )
+        .filter(
+            (pl.col("date") < cutoff)
+            & (pl.col("match_id") != match_id)
+            & pl.col("_c1").is_in(pair)
+            & pl.col("_c2").is_in(pair)
+            & (pl.col("_c1") != pl.col("_c2"))
+        )
+        .sort(["date", "match_id"], descending=[True, True])
+    )
+
+    wins1 = wins2 = ties = no_results = 0
+    seen_aliases: set[str] = set()
+    meetings: list[dict] = []
+
+    for row in prior_df.iter_rows(named=True):
+        res_raw = str(row["result"] or "")
+        res_low = res_raw.lower()
+        is_tie = res_low == "tie"
+        is_nr = res_low == "no result"
+        w_canon = str(row["_cw"]) if row["_cw"] is not None else None
+        if is_tie:
+            ties += 1
+        elif is_nr:
+            no_results += 1
+        elif w_canon == t1_canon:
+            wins1 += 1
+        elif w_canon == t2_canon:
+            wins2 += 1
+
+        for raw_name in (str(row["team1"]), str(row["team2"])):
+            if raw_name not in (t1_raw, t2_raw):
+                seen_aliases.add(raw_name)
+
+        if len(meetings) < limit:
+            w_raw = str(row["winner"]) if row["winner"] is not None else None
+            meetings.append(
+                {
+                    "matchId": int(row["match_id"]),
+                    "date": str(row["date"]),
+                    "season": str(row["season"]),
+                    "venue": str(row["venue"]),
+                    "city": str(row["city"]) if row["city"] is not None else None,
+                    "team1": str(row["team1"]),
+                    "team2": str(row["team2"]),
+                    "t1Code": code(str(row["team1"])),
+                    "t2Code": code(str(row["team2"])),
+                    "winner": w_raw,
+                    "winnerCode": code(w_raw) if w_raw else None,
+                    "result": _clean_result(res_raw),
+                    "isTie": is_tie,
+                    "isNoResult": is_nr,
+                }
+            )
+
+    return {
+        "matchId": int(match_id),
+        "cutoffDate": cutoff,
+        "team1": {"name": t1_raw, "canonical": t1_canon, "code": code(t1_raw), "wins": wins1},
+        "team2": {"name": t2_raw, "canonical": t2_canon, "code": code(t2_raw), "wins": wins2},
+        "played": int(prior_df.height),
+        "ties": ties,
+        "noResults": no_results,
+        "includesRenamed": sorted(seen_aliases),
+        "meetings": meetings,
+        "attribution": "Data from cricsheet.org",
+    }

@@ -1,8 +1,8 @@
-// Third Mic. The server owns the replay and its evidence.
+// Third Mic · 3-page IPL Replay Desk (Welcome -> Match Search -> Replay Desk).
+// The server owns the replay cursor, zero-leakage state, and historical evidence.
 const $ = id => document.getElementById(id);
 const icons = {
   keys:"M2 5h20v14H2zM5 9h.5m3 0H9m3 0h.5m3 0h.5m3 0h.1M5 12h.5m3 0H9m3 0h.5m3 0h.5m3 0h.1M8 15h8",
-  archive:"M3 4h18v5H3zM5 9v11h14V9m-9 4h4",
   card:"M3 4h18v16H3zM3 9h18M3 14h18M9 9v11",
   reset:"M4 10a8.5 8.5 0 1 1 1 7M4 4v6h6",
   prev:"M18 5 8 12l10 7ZM5 5v14",next:"M6 5l10 7-10 7ZM19 5v14",
@@ -16,16 +16,46 @@ const icons = {
 };
 const svg = id => '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+icons[id]+'"/></svg>';
 document.querySelectorAll("[data-icon]").forEach(el => el.insertAdjacentHTML("afterbegin",svg(el.dataset.icon)));
+
 const esc = x => String(x ?? "").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
-const date = value => new Date(value + "T12:00:00").toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"});
+const dateFmt = value => new Date(value + "T12:00:00").toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"});
 const notation = n => Math.floor(n/6) + "." + n%6;
 const text = (id,value) => {$(id).textContent = value};
 const html = (id,value) => {$(id).innerHTML = value};
-const marks = mark => '<span class="ball '+({6:"hit",4:"four",W:"out","":"blank"}[mark] || "")+'">'+esc(mark||"·")+'</span>';
-let matches = [], current, answer, lastAsk, timer, busy = false, speed = 1, serial = 0, request;
+const ballChip = (mark,latest=false) => {
+  const cls = ({6:"hit",4:"four",W:"out","":"blank"}[mark] || "") + (latest ? " is-latest" : "");
+  return '<span class="ball '+cls+'">'+esc(mark||"·")+'</span>';
+};
+
+// Search-only franchise rename aliases so legacy/modern names both find accurate matches.
+const SEARCH_ALIASES = {
+  RCB:"royal challengers bangalore bengaluru",
+  DC:"delhi capitals daredevils dd",
+  DD:"delhi capitals daredevils dc",
+  PBKS:"punjab kings kings xi kxip",
+  KXIP:"punjab kings kings xi pbks",
+  RPS:"rising pune supergiant supergiants",
+  SRH:"sunrisers hyderabad",
+  DEC:"deccan chargers",
+  KKR:"kolkata knight riders",
+  GT:"gujarat titans",
+  CSK:"chennai super kings",
+  MI:"mumbai indians",
+  RR:"rajasthan royals",
+  LSG:"lucknow super giants",
+  GL:"gujarat lions",
+  PWI:"pune warriors",
+  KTK:"kochi tuskers kerala",
+};
+const NOISE_WORDS = new Set(["vs","v","versus","and","at","on","in","the","match"]);
+
+let matches = [], catalogReady = false, currentPage = "welcome";
+let filteredMatches = [], selectedMatchId = null, activeResultIdx = -1;
+let current, teamHistory = null, answer, lastAsk, timer, busy = false, speed = 1, serial = 0, request;
 let saved = [];
 try {saved = JSON.parse(sessionStorage.getItem("savedLines") || "[]")} catch {}
 let toastTimer;
+
 function toast(message) {
   clearTimeout(toastTimer);
   text("toast",message);
@@ -37,6 +67,12 @@ async function api(path,body,signal) {
   const response = await fetch(path,{...options,signal,cache:"no-store"});
   if(!response.ok) throw new Error(response.status === 400 ? "That position wasn’t reached in this chase." : "Connection lost. Reconnect to the local replay server.");
   return response.json();
+}
+function showError(message) {
+  stop();
+  $("banner").querySelector("span").textContent=message;
+  $("banner").hidden=false;
+  $("loader").hidden=true;
 }
 function cancel() {
   request?.abort();
@@ -72,296 +108,593 @@ async function tick() {
   await move("step",{delta:1},true);
   if(timer) timer=setTimeout(tick,2400/speed);
 }
-function error(message) {
+
+// ── 3-PAGE ROUTING ───────────────────────────────────────────────────────────
+function setPage(page, pushHash=true, matchId=null) {
+  currentPage = page;
   stop();
-  $("banner").querySelector("span").textContent=message;
-  $("banner").hidden=false;
-  $("loader").hidden=true;
+  if(page !== "desk") cancel();
+  $("banner").hidden = true;
+  $("page-welcome").hidden = page !== "welcome";
+  $("page-search").hidden = page !== "search";
+  $("page-desk").hidden = page !== "desk";
+  $("keys").hidden = page !== "desk";
+
+  const back = $("nav-back");
+  if(page === "welcome"){
+    back.hidden = true;
+  } else if(page === "search"){
+    back.hidden = false;
+    text("nav-back","← Welcome");
+  } else {
+    back.hidden = false;
+    text("nav-back","← Change match");
+  }
+
+  const active = page === "welcome" ? $("page-welcome") : page === "search" ? $("page-search") : $("page-desk");
+  if(pushHash){
+    active.classList.remove("stage-in");
+    void active.offsetWidth;
+    active.classList.add("stage-in");
+  }
+
+  if(pushHash){
+    const nextHash = page === "desk" && matchId ? "#desk/"+matchId : "#"+page;
+    if(location.hash !== nextHash) history.pushState({page,matchId},"",nextHash);
+  }
 }
-async function connect() {
-  $("banner").hidden=true;
+
+async function ensureCatalog() {
+  if(catalogReady) return true;
   try {
-    const list=await api("/matches?limit=2000");
-    matches=list.matches;
-    text("coverage",list.total.toLocaleString("en-US")+" chases · IPL 2008–2026");
-    $("library").disabled=false;
-    await move("state");
-  } catch(e) {error(e.message)}
+    const list = await api("/matches?limit=2000");
+    matches = list.matches;
+    catalogReady = true;
+    const summary = list.total.toLocaleString("en-US")+" eligible chases · IPL 2008–2026";
+    text("welcome-coverage", summary);
+    text("search-coverage", summary);
+    text("coverage", summary);
+    renderSearchResults($("match-search-input").value);
+    return true;
+  } catch(e) {
+    showError(e.message);
+    return false;
+  }
 }
+
+// ── PAGE 2: MATCH SEARCH ─────────────────────────────────────────────────────
+function matchSearchHaystack(m) {
+  return [
+    m.matchId, m.date, m.season, m.city, m.venue,
+    m.team1, m.team2, m.bat, m.bowl,
+    SEARCH_ALIASES[m.bat] || "", SEARCH_ALIASES[m.bowl] || "",
+  ].join(" ").toLowerCase();
+}
+function filterMatches(raw) {
+  const cleaned = raw.toLowerCase().replace(/[^a-z0-9\s]/g," ").trim();
+  const tokens = cleaned ? cleaned.split(/\s+/).filter(t => t && !NOISE_WORDS.has(t)) : [];
+  if(!tokens.length) return matches.slice(0,25);
+
+  const scored = [];
+  for(const m of matches){
+    const hay = matchSearchHaystack(m);
+    if(!tokens.every(tok => hay.includes(tok))) continue;
+    let score = m.featured ? 40 : 0;
+    if(tokens.some(t => t === String(m.matchId))) score += 200;
+    if(tokens.some(t => t === m.bat.toLowerCase() || t === m.bowl.toLowerCase())) score += 20;
+    if(tokens.some(t => t === String(m.season))) score += 10;
+    scored.push({m, score});
+  }
+  scored.sort((a,b) => b.score - a.score || b.m.date.localeCompare(a.m.date) || b.m.matchId - a.m.matchId);
+  return scored.slice(0,25).map(x => x.m);
+}
+function updateSelectedUI() {
+  const chosen = matches.find(m => m.matchId === selectedMatchId);
+  if(chosen){
+    html("selected-preview","Selected: <strong>"+esc(chosen.bowl)+" v "+esc(chosen.bat)+"</strong> · "+dateFmt(chosen.date)+" · #"+chosen.matchId);
+    $("btn-enter-match").disabled = false;
+  } else {
+    text("selected-preview","No match selected yet");
+    $("btn-enter-match").disabled = true;
+  }
+}
+function renderSearchResults(queryText) {
+  filteredMatches = filterMatches(queryText);
+  $("btn-search-clear").hidden = !queryText.trim();
+  if(!filteredMatches.length){
+    activeResultIdx = -1;
+    html("search-results",'<div class="search-empty">No matching IPL games found. Try team codes (e.g. GT vs KKR), year, venue, or match ID.</div>');
+    return;
+  }
+  if(selectedMatchId !== null){
+    activeResultIdx = filteredMatches.findIndex(m => m.matchId === selectedMatchId);
+  } else {
+    activeResultIdx = -1;
+  }
+  html("search-results", filteredMatches.map((m,idx) => {
+    const isSel = m.matchId === selectedMatchId;
+    const isAct = idx === activeResultIdx;
+    return '<button type="button" role="option" aria-selected="'+isSel+'" data-idx="'+idx+'" data-match="'+m.matchId+'" class="search-option'+(isSel?" is-selected":"")+(isAct?" is-active":"")+'">'
+      +'<span><strong>'+esc(m.bowl)+' v '+esc(m.bat)+' · '+dateFmt(m.date)+'</strong>'
+      +'<small>'+esc(m.venue)+' · Season '+esc(m.season)+' · #'+m.matchId+'</small></span>'
+      +'<b>'+(m.featured?"Featured":"Select")+'</b></button>';
+  }).join(""));
+}
+function pickMatch(matchId) {
+  selectedMatchId = Number(matchId);
+  const m = matches.find(x => x.matchId === selectedMatchId);
+  if(m){
+    $("match-search-input").value = m.bowl+" v "+m.bat+" "+m.date.slice(0,4);
+    $("btn-search-clear").hidden = false;
+  }
+  updateSelectedUI();
+  renderSearchResults(m ? String(m.matchId) : $("match-search-input").value);
+  $("btn-enter-match").focus();
+}
+function highlightOption(nextIdx) {
+  if(!filteredMatches.length) return;
+  activeResultIdx = (nextIdx + filteredMatches.length) % filteredMatches.length;
+  $("search-results").querySelectorAll(".search-option").forEach((el,i) => {
+    el.classList.toggle("is-active", i === activeResultIdx);
+    if(i === activeResultIdx) el.scrollIntoView({block:"nearest"});
+  });
+}
+
+async function openDeskForMatch(matchId, pushHash=true) {
+  const id = Number(matchId);
+  if(!id) return;
+  setPage("desk", pushHash, id);
+  $("desk-content").hidden = true;
+  $("loader").hidden = false;
+  teamHistory = null;
+  lastAsk = null;
+  $("question").value = "";
+  cancel();
+
+  const ok = await ensureCatalog();
+  if(!ok) return;
+
+  try {
+    const [data, hist] = await Promise.all([
+      api("/replay/load",{matchId:id, openLastTwoOvers:true}),
+      api("/matches/"+id+"/team-history").catch(() => null),
+    ]);
+    current = data;
+    teamHistory = hist;
+    $("loader").hidden = true;
+    $("desk-content").hidden = false;
+    render();
+    renderTeamHistory();
+    query({intent:data.replay.is_innings_complete ? "closing_line" : "chase_history"}, true);
+  } catch(e) {
+    showError(e.message);
+  }
+}
+
+// ── PAGE 3: REPLAY DESK ──────────────────────────────────────────────────────
 async function move(action,body,auto=false) {
   if(busy) return;
   if(!auto) stop();
-  busy=true;
+  busy = true;
   cancel();
   try {
-    const data=await api("/replay/"+action,body);
-    if(!current || data.replay.match_id !== current.replay.match_id || data.replay.cursor<current.replay.cursor){
-      lastAsk=null;
-      $("question").value="";
+    const data = await api("/replay/"+action,body);
+    if(!current || data.replay.match_id !== current.replay.match_id || data.replay.cursor < current.replay.cursor){
+      lastAsk = null;
+      $("question").value = "";
     }
-    current=data;
-    $("banner").hidden=$("loader").hidden=true;
-    $("desk").hidden=false;
+    current = data;
+    $("banner").hidden = $("loader").hidden = true;
+    $("desk-content").hidden = false;
     if(data.replay.is_innings_complete) stop();
     render();
-    query({intent:data.replay.is_innings_complete?"closing_line":"chase_history"},true);
+    query({intent:data.replay.is_innings_complete ? "closing_line" : "chase_history"}, true);
   } catch(e) {
-    if(e.message.startsWith("That position")) toast(e.message); else error(e.message);
-    if(current) $("timeline").value=current.replay.legal_balls_bowled;
-  } finally {busy=false}
+    if(e.message.startsWith("That position")) toast(e.message); else showError(e.message);
+    if(current) $("timeline").value = current.replay.legal_balls_bowled;
+  } finally {busy = false}
 }
-function jump(matchId) {
-  const notation = ({1359487:"19.1",1304086:"19.0"})[matchId] || "0.0";
-  move("load",{matchId,notation});
+
+function renderLastTwoOvers(play) {
+  if(!play.length){
+    html("last-two-overs",'<div class="two-overs-empty">No balls bowled yet — press Next to start.</div>');
+    return;
+  }
+  const latestOver = play.at(-1).over;
+  const startOver = Math.max(1, latestOver - 1);
+  const rows = [];
+  for(let ov = startOver; ov <= latestOver; ov++){
+    const balls = play.filter(b => b.over === ov);
+    if(!balls.length) continue;
+    const runs = balls.reduce((sum,b) => sum + b.runs, 0);
+    const legalCount = balls.filter(b => b.legal).length;
+    const isCurrent = ov === latestOver;
+    const blanks = isCurrent ? Math.max(0, 6 - legalCount) : 0;
+    const chips = balls.map((b,idx) => ballChip(b.mark, isCurrent && idx === balls.length - 1)).join("")
+      + ballChip("").repeat(blanks);
+    rows.push(
+      '<div class="over-row">'
+      +'<div class="over-row-head"><strong>Over '+ov+'</strong><small>'+runs+(runs===1?" run":" runs")+'</small></div>'
+      +'<div class="dots">'+chips+'</div>'
+      +'</div>'
+    );
+  }
+  html("last-two-overs", rows.join(""));
 }
+
 function render() {
-  const {replay:r,match:m,card} = current;
-  text("match",m.bowl+" v "+m.bat);
-  text("meta",date(m.date)+"  ·  "+m.venue+(m.city&&!m.venue.includes(m.city)?", "+m.city:""));
-  text("team",m.bat+"  /  Batting");
-  text("score",r.runs+"/"+r.wickets);
-  text("overs",r.overs_notation+" ov");
-  text("equation",r.is_innings_complete?"Result":"Target "+r.target+"  /  Need");
-  $("need").classList.toggle("done",r.is_innings_complete);
-  if(r.is_innings_complete) text("need",m.bat+" "+r.outcome);
-  else html("need",r.runs_needed+"<small>off</small>"+r.balls_remaining);
-  const over=card.play.at(-1)?.over||1;
-  const balls=card.play.filter(b=>b.over===over);
-  const total=balls.reduce((n,b)=>n+b.runs,0);
-  text("over-label","Over "+over+"  /  "+total+(total===1?" run":" runs"));
-  html("dots",balls.map(b=>marks(b.mark)).join("")+marks("").repeat(Math.max(0,6-balls.filter(b=>b.legal).length)));
-  const player=(id,tag)=>{
-    const p=card.batters.find(b=>b.id===id);
-    return '<div><span>'+tag+'</span>'+esc(p?.name||"Pending")+(p?'<b>'+p.runs+' ('+p.balls+')</b>':'')+'</div>';
+  const {replay:r, match:m, card} = current;
+  text("match", m.bowl+" v "+m.bat);
+  text("meta", dateFmt(m.date)+"  ·  "+m.venue+(m.city && !m.venue.includes(m.city) ? ", "+m.city : ""));
+  text("team", m.bat+"  /  Batting");
+  text("score", r.runs+"/"+r.wickets);
+  text("overs", r.overs_notation+" ov");
+  text("equation", r.is_innings_complete ? "Result" : "Target "+r.target+"  /  Need");
+  $("need").classList.toggle("done", r.is_innings_complete);
+  if(r.is_innings_complete) text("need", m.bat+" "+r.outcome);
+  else html("need", r.runs_needed+"<small>off</small>"+r.balls_remaining);
+
+  renderLastTwoOvers(card.play);
+
+  const player = (id,tag) => {
+    const p = card.batters.find(b => b.id === id);
+    return '<div><span>'+tag+'</span>'+esc(p?.name || "Pending")+(p ? '<b>'+p.runs+' ('+p.balls+')</b>' : '')+'</div>';
   };
-  const bowler=card.bowlers.find(b=>b.id===r.bowler);
-  html("players",player(r.striker,r.is_innings_complete?"Last striker":"On strike")+player(r.non_striker,"Partner")+
-    '<div><span>Last bowler</span>'+esc(bowler?.name||"Pending")+(bowler?'<b>'+bowler.wickets+'–'+bowler.runs+' ('+bowler.overs+')</b>':'')+'</div>');
-  $("timeline").value=r.legal_balls_bowled;
-  $("timeline").setAttribute("aria-valuetext",r.overs_notation+" overs");
-  text("position",r.overs_notation);
-  $("prev").disabled=r.cursor===0;
-  $("play").disabled=$("next").disabled=r.is_innings_complete;
-  text("rate","CRR "+(r.legal_balls_bowled?(6*r.runs/r.legal_balls_bowled).toFixed(2):"—"));
+  const bowler = card.bowlers.find(b => b.id === r.bowler);
+  html("players",
+    player(r.striker, r.is_innings_complete ? "Last striker" : "On strike")
+    + player(r.non_striker, "Partner")
+    + '<div><span>Last bowler</span>'+esc(bowler?.name || "Pending")+(bowler ? '<b>'+bowler.wickets+'–'+bowler.runs+' ('+bowler.overs+')</b>' : '')+'</div>'
+  );
+
+  $("timeline").value = r.legal_balls_bowled;
+  $("timeline").setAttribute("aria-valuetext", r.overs_notation+" overs");
+  text("position", r.overs_notation);
+  $("prev").disabled = r.cursor === 0;
+  $("play").disabled = $("next").disabled = r.is_innings_complete;
+  text("rate","CRR "+(r.legal_balls_bowled ? (6*r.runs/r.legal_balls_bowled).toFixed(2) : "—"));
   drawChart(card.play);
-  html("deliveries",deliveryList(card.play.slice(-3)));
-  text("pin-count",saved.length);
-  answer=null;
+  html("deliveries", deliveryList(card.play.slice(-3)));
+  text("pin-count", saved.length);
+  answer = null;
   text("answer","Checking the archive…");
   text("query-label","Replay · "+r.overs_notation);
-  $("proof").hidden=$("follow").hidden=true;
-  $("copy").disabled=$("pin").disabled=true;
+  $("proof").hidden = $("follow").hidden = true;
+  $("copy").disabled = $("pin").disabled = true;
 }
+
+function renderTeamHistory() {
+  if(!teamHistory){
+    text("history-cutoff","Unavailable");
+    html("history-summary","");
+    $("history-note").hidden = true;
+    html("history-list",'<div class="history-empty">Could not load prior team history.</div>');
+    return;
+  }
+  const h = teamHistory;
+  text("history-cutoff","Prior to "+dateFmt(h.cutoffDate));
+  const pills = [
+    {val:h.played, label:"Played", accent:false},
+    {val:h.team1.wins, label:h.team1.code+" wins", accent:h.team1.wins >= h.team2.wins && h.team1.wins > 0},
+    {val:h.team2.wins, label:h.team2.code+" wins", accent:h.team2.wins > h.team1.wins},
+  ];
+  if(h.ties > 0) pills.push({val:h.ties, label:h.ties===1?"Tie":"Ties", accent:false});
+  if(h.noResults > 0) pills.push({val:h.noResults, label:"NR", accent:false});
+
+  html("history-summary", pills.map(p =>
+    '<div class="stat-pill'+(p.accent?" accent":"")+'"><strong>'+p.val+'</strong><small>'+esc(p.label)+'</small></div>'
+  ).join(""));
+
+  if(h.includesRenamed && h.includesRenamed.length){
+    text("history-note","Includes prior franchise name: "+h.includesRenamed.join(", "));
+    $("history-note").hidden = false;
+  } else {
+    $("history-note").hidden = true;
+  }
+
+  if(!h.meetings.length){
+    html("history-list",'<div class="history-empty">First IPL meeting between '+esc(h.team1.code)+' and '+esc(h.team2.code)+'.</div>');
+    return;
+  }
+
+  html("history-list", h.meetings.map(g => {
+    const label = g.isTie ? "Tie" : g.isNoResult ? "No result" : (g.winnerCode || "Winner")+" "+g.result;
+    return '<div class="history-item">'
+      +'<span><strong>'+esc(label)+'</strong><small>'+dateFmt(g.date)+' · '+esc(g.city || g.venue)+'</small></span>'
+      +'<b>#'+g.matchId+'</b>'
+      +'</div>';
+  }).join(""));
+}
+
 function deliveryList(balls) {
-  return balls.slice().reverse().map(b=>'<div class="played"><time>'+esc(b.stamp)+'</time>'+marks(b.mark)+
-    '<span class="event">'+esc(b.bowler)+' to '+esc(b.batter)+(b.wicket?" · "+esc(b.kind):"")+'</span><strong>'+b.score+'/'+b.wickets+'</strong></div>').join("")||"<p>Step forward to see the first delivery.</p>";
+  return balls.slice().reverse().map(b =>
+    '<div class="played"><time>'+esc(b.stamp)+'</time>'+ballChip(b.mark)
+    +'<span class="event">'+esc(b.bowler)+' to '+esc(b.batter)+(b.wicket?" · "+esc(b.kind):"")+'</span><strong>'+b.score+'/'+b.wickets+'</strong></div>'
+  ).join("") || "<p>Press Next to see the first delivery.</p>";
 }
+
 function drawChart(play) {
-  const overs=Array.from({length:20},(_,i)=>play.filter(b=>b.over===i+1));
-  const runs=overs.map(balls=>balls.reduce((t,b)=>t+b.runs,0));
-  const largest=Math.max(12,...runs);
-  const tip=i=>"Over "+(i+1)+" · "+runs[i]+" runs · "+overs[i].filter(b=>b.wicket).length+" wkts";
+  const overs = Array.from({length:20},(_,i) => play.filter(b => b.over === i+1));
+  const runs = overs.map(balls => balls.reduce((t,b) => t+b.runs, 0));
+  const largest = Math.max(12,...runs);
+  const tip = i => "Over "+(i+1)+" · "+runs[i]+" runs · "+overs[i].filter(b => b.wicket).length+" wkts";
   text("bar-label","Runs per over");
   $("chart").replaceChildren();
-  overs.forEach((balls,i)=>{
+  overs.forEach((balls,i) => {
     if(!balls.length) return;
-    const bar=document.createElement("button");
-    bar.className="bar"+(i===play.at(-1).over-1?" last":"");
-    bar.style.height=Math.max(4,88*runs[i]/largest)+"%";
-    bar.setAttribute("aria-label",tip(i));
-    if(balls.some(b=>b.wicket)) bar.innerHTML="<i></i>";
-    bar.onmouseenter=bar.onfocus=()=>text("bar-label",tip(i));
-    bar.onmouseleave=bar.onblur=()=>text("bar-label","Runs per over");
-    bar.onclick=()=>modal(tip(i),deliveryList(balls));
+    const bar = document.createElement("button");
+    bar.type = "button";
+    bar.className = "bar"+(i === play.at(-1).over - 1 ? " last" : "");
+    bar.style.height = Math.max(4,88*runs[i]/largest)+"%";
+    bar.setAttribute("aria-label", tip(i));
+    if(balls.some(b => b.wicket)) bar.innerHTML = "<i></i>";
+    bar.onmouseenter = bar.onfocus = () => text("bar-label", tip(i));
+    bar.onmouseleave = bar.onblur = () => text("bar-label","Runs per over");
+    bar.onclick = () => modal(tip(i), deliveryList(balls));
     $("chart").append(bar);
   });
 }
 
-const prompts={
+// ── CHATBOT / QUESTIONS ──────────────────────────────────────────────────────
+const prompts = {
   chase_history:"Has anyone won from here?", head_to_head:"Head to head", recent:"Last six",
-  venue:"Venue history", batter:"Batter figures",bowler:"Bowler figures",situation:"Match equation",
+  venue:"Venue history", batter:"Batter figures", bowler:"Bowler figures", situation:"Match equation",
   prior_finish:"How did he finish?", closing_line:"Give me a closing line"
 };
 function parse(input) {
-  const q=input.toLowerCase().replace(/[?.!]+$/,"").trim();
-  if(/^(and now|now|how about now|what about now|again|repeat|same question)$/.test(q)) return lastAsk||{intent:"chase_history"};
-  const names=q.match(/^(?:how (?:did|has|does) )?(.+?)(?: do| done| perform| performed| fare| fared)? (?:vs\.?|versus|against) (.+?)(?: before today| today| historically| in the ipl)?$/);
-  if(names) return {intent:"head_to_head",batter:names[1],bowler:names[2]};
-  const rules=[
-    ["prior_finish",/how (did|was).*(finish|end|do it)|winning sequence/],
-    ["closing_line",/clos(ing|e)|wrap up/],["cue",/give me|interesting|insight|dead air/],
-    ["head_to_head",/head.to.head|h2h|matchup|these two/],
-    ["venue",/venue|ground|stadium/],["recent",/last (six|6)|momentum|recent/],
-    ["bowler",/bowler|spell|bowling/],["batter",/batter|striker|batting|how many sixes/],
-    ["chase_history",/won from|history|anyone|chase|precedent|how often|ever won/],
-    ["situation",/need|target|equation|score|left/]
+  const q = input.toLowerCase().replace(/[—–]/g," ").replace(/\s+/g," ").replace(/[?.!]+$/,"").trim();
+  if(/^(and now|now|how about now|what about now|again|repeat|same question)$/.test(q)) return lastAsk || {intent:"chase_history"};
+  const names = q.match(/^(?:how (?:did|has|does|had) )?(.+?)(?: do| done| perform| performed| fare| fared)? (?:vs\.?|versus|against) (.+?)(?: before today| today| historically| in the ipl)?$/);
+  if(names) return {intent:"head_to_head", batter:names[1], bowler:names[2]};
+  const rules = [
+    ["recent", /last (?:six|6)(?: (?:balls|deliveries))?|momentum|recent/],
+    ["prior_finish", /how (did|was).*(finish|end|do it)|winning sequence/],
+    ["closing_line", /clos(ing|e)|wrap up/],
+    ["cue", /give me|interesting|insight|dead air/],
+    ["head_to_head", /head.to.head|h2h|matchup|these two/],
+    ["venue", /venue|ground|stadium/],
+    ["bowler", /bowler|spell|bowling/],
+    ["batter", /batter|striker|batting|how many sixes/],
+    ["chase_history", /won from|history|anyone|chase|precedent|how often|ever won/],
+    ["situation", /need|target|equation|score|left/]
   ];
-  return {intent:rules.find(([,test])=>test.test(q))?.[0]};
+  return {intent:rules.find(([,test]) => test.test(q))?.[0]};
 }
 function show(response,label) {
-  const r=current.replay;
-  answer=response;
-  text("query-label",label+"  /  "+r.overs_notation);
-  text("answer",answer.line);
-  const n=answer.sourceMatchIds?.length||0;
-  $("proof").hidden=!n;
-  html("proof",svg("layers")+n+(n===1?" source match":" source matches")+" ↗");
-  $("copy").disabled=$("pin").disabled=answer.status!=="ok";
-  $("pin").setAttribute("aria-pressed",saved.some(item=>item.key===pinKey()));
-  $("follow").hidden=!(answer.intent==="chase_history" && answer.wins===1);
+  const r = current.replay;
+  answer = response;
+  text("query-label", label+"  /  "+r.overs_notation);
+  text("answer", answer.line);
+  const n = answer.sourceMatchIds?.length || 0;
+  $("proof").hidden = !n;
+  html("proof", svg("layers")+n+(n===1?" source match":" source matches")+" ↗");
+  $("copy").disabled = $("pin").disabled = answer.status !== "ok";
+  $("pin").setAttribute("aria-pressed", saved.some(item => item.key === pinKey()));
+  $("follow").hidden = !(answer.intent === "chase_history" && answer.wins === 1);
   $("result").classList.remove("fresh");
-  requestAnimationFrame(()=>$("result").classList.add("fresh"));
-  document.querySelectorAll(".chips button").forEach(button=>button.classList.toggle("active",button.dataset.intent===answer.intent));
+  requestAnimationFrame(() => $("result").classList.add("fresh"));
+  document.querySelectorAll(".chips button").forEach(button => button.classList.toggle("active", button.dataset.intent === answer.intent));
 }
 async function query(payload,auto=false,label="") {
-  if(!current||busy&&!auto) return;
+  if(!current || (busy && !auto)) return;
   if(!auto) stop();
   cancel();
-  const r=current.replay,turnId=String(serial);
-  let {intent,batter,bowler}=payload;
-  if(intent==="cue") intent=r.is_innings_complete?"closing_line":r.cursor?"recent":"situation";
-  if(!intent) return show({line:"Try chase history, last six, venue, or two names like Rinku vs Dayal."},"Try another question");
-  const title=auto?"Suggested line":label||prompts[intent];
-  if(intent==="head_to_head"){
-    batter=batter||r.striker;
-    bowler=bowler||r.bowler;
-    if(!batter||!bowler) return show({line:"Enter both names, for example Rinku vs Dayal."},title);
+  const r = current.replay, turnId = String(serial);
+  let {intent, batter, bowler} = payload;
+  if(intent === "cue") intent = r.is_innings_complete ? "closing_line" : r.cursor ? "recent" : "situation";
+  if(!intent) return show({line:"Try chase history, last six, balls left, venue, or two names like Rinku vs Dayal."}, "Try another question");
+  const title = auto ? "Suggested line" : label || prompts[intent];
+  if(intent === "head_to_head"){
+    batter = batter || r.striker;
+    bowler = bowler || r.bowler;
+    if(!batter || !bowler) return show({line:"Enter both names, for example Rinku vs Dayal."}, title);
   }
-  request=new AbortController();
+  request = new AbortController();
   $("ask").setAttribute("aria-busy","true");
   try {
-    const data=await api("/stats/query",{turnId,snapshotId:r.snapshot_id,intent,batter,bowler},request.signal);
-    if(turnId!==String(serial)||data.turnId!==turnId||data.snapshotId!==current.replay.snapshot_id) return;
-    if(data.status==="stale") return move("state");
-    if(!auto&&data.status==="ok"&&intent!=="prior_finish") lastAsk=payload;
-    show(data,title);
+    const data = await api("/stats/query",{turnId, snapshotId:r.snapshot_id, intent, batter, bowler}, request.signal);
+    if(turnId !== String(serial) || data.turnId !== turnId || data.snapshotId !== current.replay.snapshot_id) return;
+    if(data.status === "stale") return move("state");
+    if(!auto && data.status === "ok" && intent !== "prior_finish") lastAsk = payload;
+    show(data, title);
   } catch(e) {
-    if(e.name!=="AbortError"&&turnId===String(serial)) error(e.message);
+    if(e.name !== "AbortError" && turnId === String(serial)) showError(e.message);
   } finally {
-    if(turnId===String(serial)) $("ask").removeAttribute("aria-busy");
+    if(turnId === String(serial)) $("ask").removeAttribute("aria-busy");
   }
 }
+
 function modal(title,content) {
   stop();
-  text("modal-title",title);
-  html("content",content);
-  $("content").scrollTop=0;
+  text("modal-title", title);
+  html("content", content);
+  $("content").scrollTop = 0;
   $("modal").showModal();
 }
-function library() {
-  modal("Match library",'<input id="filter" class="field" aria-label="Search matches" placeholder="Team, year, venue or match ID"><div id="games"></div>');
-  const filter=$("filter");
-  const list=()=>{
-    const terms=filter.value.toLowerCase().trim().split(/\s+/);
-    const rows=matches.filter(m=>{
-      const words=[m.bat,m.bowl,m.team1,m.team2,m.city,m.venue,m.date,m.matchId].join(" ").toLowerCase();
-      return terms.every(term=>words.includes(term));
-    });
-    html("games",rows.length?'<p>'+rows.length+' matches · two featured replays open in the last over</p>'+rows.map(m=>
-      '<button class="row" data-match="'+m.matchId+'"><span><strong>'+esc(m.bowl)+' v '+esc(m.bat)+' · '+date(m.date)+'</strong><small>'+esc(m.venue)+' · #'+m.matchId+'</small></span><b>'+(m.featured?"Featured ↗":"Replay ↗")+'</b></button>').join(""):
-      '<p>No matches found. Try a team code or another year.</p><button id="clear">Clear search</button>');
-    if($("clear")) $("clear").onclick=()=>{filter.value="";list();filter.focus()};
-  };
-  filter.oninput=list;
-  list();
-  filter.focus();
-  $("games").onclick=e=>{
-    const btn=e.target.closest("[data-match]");
-    if(btn){$("modal").close();jump(Number(btn.dataset.match))}
-  };
-}
 function evidence(a) {
-  let note=a.details?.note||"From the supplied IPL archive.";
-  if(a.intent==="head_to_head") note="Earlier IPL meetings only · batter runs exclude extras.";
-  if(a.intent==="prior_finish") note="Closing deliveries in the referenced chase.";
-  const rows=a.evidence||a.details?.rows||a.sourceMatchIds.map(id=>{
-    const m=matches.find(m=>m.matchId===id);
-    return {match_id:id,date:m?.date,batting_team:m?.bat,bowling_team:m?.bowl,summary:m?.venue};
+  let note = a.details?.note || "From the supplied IPL archive.";
+  if(a.intent === "head_to_head") note = "Earlier IPL meetings only · batter runs exclude extras.";
+  if(a.intent === "prior_finish") note = "Closing deliveries in the referenced chase.";
+  const rows = a.evidence || a.details?.rows || a.sourceMatchIds.map(id => {
+    const m = matches.find(x => x.matchId === id);
+    return {match_id:id, date:m?.date, batting_team:m?.bat, bowling_team:m?.bowl, summary:m?.venue};
   });
-  const proof=rows.map(row=>{
-    let detail=row.summary||row.venue||"";
-    if(row.details?.balls!==undefined) detail=row.details.runs+" runs off "+row.details.balls+" · dismissals "+row.details.dismissals;
-    else if(row.details?.sequence) detail=row.details.sequence.join(" · ");
-    else if(row.result) detail=(row.is_tie?"Tied":(row.chase_won?row.batting_team:row.bowling_team)+" "+row.result);
-    return '<div class="row"><span><strong>'+esc(row.batting_team)+' v '+esc(row.bowling_team)+'</strong><small>'+
-      (row.date?date(row.date)+" · ":"")+esc(detail)+'</small></span><b>#'+esc(row.match_id)+'</b></div>';
+  const proof = rows.map(row => {
+    let detail = row.summary || row.venue || "";
+    if(row.details?.balls !== undefined) detail = row.details.runs+" runs off "+row.details.balls+" · dismissals "+row.details.dismissals;
+    else if(row.details?.sequence) detail = row.details.sequence.join(" · ");
+    else if(row.result) detail = (row.is_tie ? "Tied" : (row.chase_won ? row.batting_team : row.bowling_team)+" "+row.result);
+    return '<div class="row"><span><strong>'+esc(row.batting_team)+' v '+esc(row.bowling_team)+'</strong><small>'
+      +(row.date ? dateFmt(row.date)+" · " : "")+esc(detail)+'</small></span><b>#'+esc(row.match_id)+'</b></div>';
   }).join("");
   modal("Match evidence",'<h3>'+esc(a.line)+'</h3><p>'+esc(note)+'</p>'+proof);
 }
 function scorecard() {
-  const {card:c,match:m}=current;
-  function table(head,rows){
-    return '<table><thead><tr>'+head.map(t=>'<th>'+t+'</th>').join("")+'</tr></thead><tbody>'+
-      rows.map(row=>'<tr>'+row.map(t=>'<td>'+esc(t)+'</td>').join("")+'</tr>').join("")+'</tbody></table>';
-  }
-  modal("Replay scorecard",'<p>'+esc(m.bowl)+' '+m.firstInningsTotal+' · '+esc(m.bat)+' '+current.replay.runs+'/'+current.replay.wickets+' at '+current.replay.overs_notation+'</p>'+
-    (c.play.length?'<h3>Batting</h3>'+table(["Batter","R","B","4s","6s"],c.batters.map(b=>[b.name+(b.dismissal?" · "+b.dismissal:"*"),b.runs,b.balls,b.fours,b.sixes]))+
-    '<h3>Bowling</h3>'+table(["Bowler","O","R","W"],c.bowlers.map(b=>[b.name,b.overs,b.runs,b.wickets])):"<p>No deliveries yet.</p>"));
+  const {card:c, match:m} = current;
+  const table = (head,rows) => '<table><thead><tr>'+head.map(t=>'<th>'+t+'</th>').join("")+'</tr></thead><tbody>'
+    + rows.map(row => '<tr>'+row.map(t=>'<td>'+esc(t)+'</td>').join("")+'</tr>').join("")+'</tbody></table>';
+  modal("Replay scorecard",
+    '<p>'+esc(m.bowl)+' '+m.firstInningsTotal+' · '+esc(m.bat)+' '+current.replay.runs+'/'+current.replay.wickets+' at '+current.replay.overs_notation+'</p>'
+    +(c.play.length
+      ? '<h3>Batting</h3>'+table(["Batter","R","B","4s","6s"], c.batters.map(b => [b.name+(b.dismissal?" · "+b.dismissal:"*"), b.runs, b.balls, b.fours, b.sixes]))
+        +'<h3>Bowling</h3>'+table(["Bowler","O","R","W"], c.bowlers.map(b => [b.name, b.overs, b.runs, b.wickets]))
+      : "<p>No deliveries yet.</p>")
+  );
 }
 function pinKey(){return current.replay.match_id+"/"+current.replay.cursor+"/"+answer.line}
 function pin() {
-  const key=pinKey(),existing=saved.some(item=>item.key===key);
-  if(existing) saved=saved.filter(item=>item.key!==key);
-  else saved.unshift({key,answer,tag:current.match.bowl+" v "+current.match.bat+" · "+current.replay.overs_notation+" ov"});
-  try {sessionStorage.setItem("savedLines",JSON.stringify(saved))} catch {}
-  text("pin-count",saved.length);
-  $("pin").setAttribute("aria-pressed",!existing);
-  toast(existing?"Line removed":"Saved in this tab");
+  const key = pinKey(), existing = saved.some(item => item.key === key);
+  if(existing) saved = saved.filter(item => item.key !== key);
+  else saved.unshift({key, answer, tag:current.match.bowl+" v "+current.match.bat+" · "+current.replay.overs_notation+" ov"});
+  try {sessionStorage.setItem("savedLines", JSON.stringify(saved))} catch {}
+  text("pin-count", saved.length);
+  $("pin").setAttribute("aria-pressed", !existing);
+  toast(existing ? "Line removed" : "Saved in this tab");
 }
 function examples() {
-  modal("Supported questions",'<p>Text shortcuts · choose one to run it now.</p>'+
-    [...Object.values(prompts),"Rinku vs Dayal","And now?"].map(x=>'<button class="row">'+esc(x)+'</button>').join(""));
-  $("content").querySelectorAll("button").forEach(b=>b.onclick=()=>{$("modal").close();query(parse(b.textContent),false,b.textContent)});
+  modal("Supported questions",'<p>Text shortcuts · choose one to run it now.</p>'
+    + [...Object.values(prompts), "Rinku vs Dayal", "Last 6 balls", "Balls left", "And now?"].map(x => '<button type="button" class="row">'+esc(x)+'</button>').join(""));
+  $("content").querySelectorAll("button").forEach(b => b.onclick = () => {$("modal").close(); query(parse(b.textContent), false, b.textContent)});
 }
-$("ask").onsubmit=e=>{
+
+// ── WIRE EVENTS ──────────────────────────────────────────────────────────────
+$("brand-home").onclick = () => setPage("welcome");
+$("nav-back").onclick = async () => {
+  if(currentPage === "desk"){
+    setPage("search");
+    await ensureCatalog();
+    $("match-search-input").focus();
+  } else {
+    setPage("welcome");
+  }
+};
+$("btn-proceed").onclick = async () => {
+  setPage("search");
+  const ok = await ensureCatalog();
+  if(ok) $("match-search-input").focus();
+};
+$("btn-search-toggle").onclick = async () => {
+  await ensureCatalog();
+  $("search-panel").hidden = false;
+  $("match-search-input").focus();
+  $("match-search-input").select();
+  renderSearchResults($("match-search-input").value);
+};
+$("match-search-input").oninput = e => {
+  selectedMatchId = null;
+  updateSelectedUI();
+  renderSearchResults(e.target.value);
+};
+$("btn-search-clear").onclick = () => {
+  $("match-search-input").value = "";
+  selectedMatchId = null;
+  updateSelectedUI();
+  renderSearchResults("");
+  $("match-search-input").focus();
+};
+$("search-form").onsubmit = e => {
   e.preventDefault();
-  const q=$("question").value.trim();
+  renderSearchResults($("match-search-input").value);
+  if(activeResultIdx >= 0 && filteredMatches[activeResultIdx]){
+    pickMatch(filteredMatches[activeResultIdx].matchId);
+  } else if(filteredMatches.length === 1){
+    pickMatch(filteredMatches[0].matchId);
+  } else if(filteredMatches.length > 0){
+    highlightOption(0);
+  }
+};
+$("match-search-input").onkeydown = e => {
+  if(e.key === "ArrowDown"){e.preventDefault(); highlightOption(activeResultIdx + 1)}
+  else if(e.key === "ArrowUp"){e.preventDefault(); highlightOption(activeResultIdx - 1)}
+};
+$("search-results").onclick = e => {
+  const btn = e.target.closest("[data-match]");
+  if(btn) pickMatch(btn.dataset.match);
+};
+$("btn-enter-match").onclick = () => {
+  if(selectedMatchId) openDeskForMatch(selectedMatchId);
+};
+
+$("retry").onclick = () => {
+  if(currentPage === "desk" && (selectedMatchId || current?.replay?.match_id)){
+    openDeskForMatch(selectedMatchId || current.replay.match_id, false);
+  } else {
+    ensureCatalog();
+  }
+};
+$("ask").onsubmit = e => {
+  e.preventDefault();
+  const q = $("question").value.trim();
   if(!q) return examples();
-  query(parse(q),false,q);
-  $("question").value="";
+  query(parse(q), false, q);
+  $("question").value = "";
   $("question").blur();
 };
-$("chips").onclick=e=>{
-  const item=e.target.closest("[data-intent]");
+$("chips").onclick = e => {
+  const item = e.target.closest("[data-intent]");
   if(item) query({intent:item.dataset.intent});
 };
-$("library").onclick=library;
-$("retry").onclick=connect;
-$("scorecard").onclick=scorecard;
-$("examples").onclick=examples;
-$("cancel").onclick=interrupt;
-$("log").onclick=()=>modal("Played deliveries",deliveryList(current.card.play));
-$("reset").onclick=()=>jump(current.replay.match_id);
-$("next").onclick=()=>move("step",{delta:1});
-$("prev").onclick=()=>move("step",{delta:-1});
-$("play").onclick=autoplay;
-$("speed").onclick=()=>{
-  speed=speed===1?2:speed===2?4:1;
-  text("speed",speed+"×");
+$("scorecard").onclick = scorecard;
+$("examples").onclick = examples;
+$("cancel").onclick = interrupt;
+$("log").onclick = () => modal("Played deliveries", deliveryList(current.card.play));
+$("reset").onclick = () => move("load",{matchId:current.replay.match_id, openLastTwoOvers:true});
+$("next").onclick = () => move("step",{delta:1});
+$("prev").onclick = () => move("step",{delta:-1});
+$("play").onclick = autoplay;
+$("speed").onclick = () => {
+  speed = speed === 1 ? 2 : speed === 2 ? 4 : 1;
+  text("speed", speed+"×");
   $("speed").setAttribute("aria-label","Playback speed, "+speed+" times");
 };
-$("timeline").oninput=e=>{stop();text("position",notation(Number(e.target.value)))};
-$("timeline").onchange=e=>move("seek",{notation:notation(Number(e.target.value))});
-$("proof").onclick=()=>evidence(answer);
-$("follow").onclick=()=>query({intent:"prior_finish"});
-$("copy").onclick=async()=>{
-  try {await navigator.clipboard.writeText(answer.line);toast("Line copied")} catch {toast("Select the line and copy it manually")}
+$("timeline").oninput = e => {stop(); text("position", notation(Number(e.target.value)))};
+$("timeline").onchange = e => move("seek",{notation:notation(Number(e.target.value))});
+$("proof").onclick = () => evidence(answer);
+$("follow").onclick = () => query({intent:"prior_finish"});
+$("copy").onclick = async () => {
+  try {await navigator.clipboard.writeText(answer.line); toast("Line copied")} catch {toast("Select the line and copy it manually")}
 };
-$("pin").onclick=pin;
-$("saved").onclick=()=>{
-  modal("Saved lines",saved.map(item=>'<button class="row"><span>'+esc(item.answer.line)+'<small>Replay · '+esc(item.tag)+' · View sources ↗</small></span></button>').join("")||"<p>Bookmark a line to keep it here for this tab.</p>");
-  $("content").querySelectorAll("button").forEach((button,i)=>button.onclick=()=>evidence(saved[i].answer));
+$("pin").onclick = pin;
+$("saved").onclick = () => {
+  modal("Saved lines", saved.map(item => '<button type="button" class="row"><span>'+esc(item.answer.line)+'<small>Replay · '+esc(item.tag)+' · View sources ↗</small></span></button>').join("") || "<p>Bookmark a line to keep it here for this tab.</p>");
+  $("content").querySelectorAll("button").forEach((button,i) => button.onclick = () => evidence(saved[i].answer));
 };
-$("keys").onclick=()=>modal("Keyboard shortcuts",Object.entries({"← / →":"Previous / next delivery","Space":"Play / pause","R":"Reset replay","/":"Ask a question","Esc":"Close or cancel"}).map(([key,title])=>'<div class="row"><span>'+title+'</span><b>'+key+'</b></div>').join(""));
-$("close").onclick=()=>$("modal").close();
-$("modal").onclick=e=>{if(e.target===$("modal")) $("modal").close()};
-document.addEventListener("keydown",e=>{
-  if($("modal").open||!current||e.ctrlKey||e.altKey||e.metaKey) return;
-  if(e.key==="Escape"){interrupt();return}
-  if(e.target.tagName==="INPUT") return;
-  if(e.key===" "&&e.target.tagName==="BUTTON") return;
-  const action={ArrowRight:"next",ArrowLeft:"prev"," ":"play",r:"reset"}[e.key];
-  if(action){e.preventDefault();$(action).click()}
-  if(e.key==="/"){e.preventDefault();$("question").focus()}
+$("keys").onclick = () => modal("Keyboard shortcuts", Object.entries({"← / →":"Previous / next ball","Space":"Play / pause","R":"Reset replay","/":"Ask a question","Esc":"Close or cancel"}).map(([key,title]) => '<div class="row"><span>'+title+'</span><b>'+key+'</b></div>').join(""));
+$("close").onclick = () => $("modal").close();
+$("modal").onclick = e => {if(e.target === $("modal")) $("modal").close()};
+
+document.addEventListener("keydown", e => {
+  if($("modal").open || currentPage !== "desk" || !current || e.ctrlKey || e.altKey || e.metaKey) return;
+  if(e.key === "Escape"){interrupt(); return}
+  if(e.target.tagName === "INPUT") return;
+  if(e.key === " " && e.target.tagName === "BUTTON") return;
+  const action = {ArrowRight:"next", ArrowLeft:"prev", " ":"play", r:"reset"}[e.key];
+  if(action){e.preventDefault(); $(action).click()}
+  if(e.key === "/"){e.preventDefault(); $("question").focus()}
 });
-connect();
+
+window.addEventListener("popstate", () => {
+  routeFromHash(false);
+});
+
+async function routeFromHash(push=false) {
+  const hash = location.hash || "#welcome";
+  if(hash.startsWith("#desk/")){
+    const id = Number(hash.slice(6));
+    if(id){
+      selectedMatchId = id;
+      await openDeskForMatch(id, push);
+      return;
+    }
+  }
+  if(hash === "#search"){
+    setPage("search", push);
+    await ensureCatalog();
+    $("match-search-input").focus();
+    return;
+  }
+  setPage("welcome", push);
+  ensureCatalog();
+}
+
+routeFromHash(false);
