@@ -1,0 +1,25 @@
+# Credentials, voice samples and local competition inputs
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+/data/
+/recordings/
+/voices/
+bb-ipl-*.zip
+deliveries.csv
+matches.csv
+match_players.csv
+*.duckdb
+*.duckdb.wal
+*.wav
+*.webm
+
+# Local development
+.venv/
+__pycache__/
+.pytest_cache/
+node_modules/
+dist/
+*.log
