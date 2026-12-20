@@ -25,6 +25,7 @@ class Playback(BaseModel):
     voice: Literal["vidhita", "vikram"] = "vidhita"
     ticket: str = Field(min_length=16, max_length=100)
     snapshotId: str = Field(min_length=1, max_length=128)
+    tailSilenceMs: int = Field(default=0, ge=0, le=500)
 
 
 # Limit paid requests on each hosted worker. Account limits still apply across workers.
@@ -63,6 +64,10 @@ def config():
     return tuple((os.getenv(k) or local.get(k) or "").strip() for k in (
         "ELEVENLABS_API_KEY", "ELEVENLABS_AGENT_ID", "ELEVENLABS_VOICE_ID"
     ))
+
+
+# 24 kHz, 16-bit mono PCM = 48 bytes/ms (used when tailSilenceMs > 0 for speaker drain).
+PCM_BYTES_PER_MS = 48
 
 
 class Speech:
@@ -143,10 +148,14 @@ class Speech:
             raise HTTPException(502, "No audio. Read the verified line.")
 
         def chunks():
+            sent_audio = False
             for chunk in audio.iter_bytes(chunk_size=4096):
                 if not self.is_current(snapshot):
                     break
+                sent_audio = True
                 yield chunk
+            if sent_audio and payload.tailSilenceMs and self.is_current(snapshot):
+                yield b"\x00" * (payload.tailSilenceMs * PCM_BYTES_PER_MS)
 
         return StreamingResponse(chunks(), media_type="audio/pcm", headers=NO_STORE,
                                  background=BackgroundTask(audio.close))

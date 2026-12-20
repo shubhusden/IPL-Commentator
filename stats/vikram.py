@@ -45,9 +45,56 @@ _MONTHS: dict[str, int] = {
 }
 
 _WAKE_RE = re.compile(
-    r"^(?:(?:hello|hey|hi|yo|ok|okay|wake up)\s+)?vikram\b[,\s.!?:-]*",
+    r"^(?:(?:uh|um|erm|ah|well)\s+)*(?:(?:hello|hey|hi|yo|ok|okay|wake up)\s+)?(?:vikram|vikaram|bikram|vikrm|wickram)\b[,\s.!?:-]*",
     re.I,
 )
+_FILLER_PREFIX_RE = re.compile(r"^(?:(?:uh|um|erm|ah|eh)\b[,\s.!?-]*)+", re.I)
+
+
+def _is_control_command(low: str) -> bool:
+    return any(
+        rx.match(low)
+        for rx in (
+            _SLEEP_RE,
+            _STOP_RE,
+            _HELP_RE,
+            _REPEAT_SPEAK_RE,
+            _SOURCES_RE,
+            _SWITCH_MATCH_RE,
+            _NEXT_BALL_RE,
+            _PREV_BALL_RE,
+            _RESET_RE,
+            _SCORE_RE,
+        )
+    )
+
+
+def is_self_echo(raw_text: str, last_spoken: str) -> bool:
+    """Detect built-in speaker bleed of Vikram's own last spoken reply."""
+    inc_norm = _norm(raw_text)
+    last_norm = _norm(last_spoken)
+    if not inc_norm or not last_norm:
+        return False
+    low = re.sub(r"\s+", " ", (raw_text or "").replace("’", "'")).strip().lower().rstrip("?.!").strip()
+    if _is_control_command(low):
+        return False
+    if inc_norm == last_norm:
+        return True
+    inc_tokens = inc_norm.split()
+    if len(inc_tokens) < 4:
+        return False
+    if _NAV_PREFIX_RE.match(low):
+        return False
+    # Exact contiguous phrase echoed from Vikram's previous reply (e.g. "hi there which match should i").
+    if f" {inc_norm} " in f" {last_norm} ":
+        return True
+    # Near-exact echo with minor STT word substitutions on open-air device mics.
+    if len(inc_tokens) >= 5:
+        last_set = set(last_norm.split())
+        overlap = sum(1 for tok in inc_tokens if tok in last_set)
+        if overlap / len(inc_tokens) >= 0.85:
+            return True
+    return False
 _SLEEP_RE = re.compile(
     r"^(?:go to sleep|sleep(?: now| vikram)?|bye(?: vikram)?|goodbye(?: vikram)?|good ?night(?: vikram)?|stand by)$",
     re.I,
@@ -336,6 +383,7 @@ def handle_vikram_turn(
     archive, session = service.ensure_loaded()
     catalog = service.catalog
     text = re.sub(r"\s+", " ", (raw_text or "").replace("’", "'")).strip()
+    text = _FILLER_PREFIX_RE.sub("", text).strip()
     pending_ids = (
         list(pending_match_ids)
         if pending_match_ids is not None
@@ -370,6 +418,21 @@ def handle_vikram_turn(
             awake=awake,
             status="clarify",
             pending_matches=pending,
+        )
+
+    # Suppress acoustic echo of Vikram's own reply on open-air speaker/mic devices.
+    if saved_spoken and is_self_echo(text, saved_spoken):
+        return _base_reply(
+            turn_id=turn_id,
+            action="echo_ignored",
+            spoken="",
+            session=session,
+            catalog=catalog,
+            awake=awake,
+            status="no_data",
+            source_match_ids=saved_sources,
+            pending_matches=pending,
+            understood="Ignored speaker echo",
         )
 
     # Check wake word prefix (handles both "Hello Vikram" and "Hello Vikram, take me to CSK vs KKR 2018")

@@ -429,7 +429,7 @@ def _isolate_replays(app: FastAPI, root: _ServiceState, speech: Speech, secret: 
 
         voice = copy(speech)
         voice.pending = tuple(pending) if pending else None
-        voice.is_current = session.verify_snapshot
+        voice.is_current = lambda snap: desk.session.verify_snapshot(snap)
         request.state.desk = desk
         request.state.voice = voice
         response = await call_next(request)
@@ -750,7 +750,7 @@ def create_app(
                 or speech_service.dotenv_values(speech_service.ENV_PATH, interpolate=False).get("ELEVENLABS_VIKRAM_ID")
                 or ""
             ).strip()
-            if key and vikram_id and result.get("spoken"):
+            if key and vikram_id and result.get("spoken") and result.get("action") != "echo_ignored":
                 ticket_payload = voice_obj.offer(
                     {
                         "line": result["spoken"],
@@ -759,6 +759,8 @@ def create_app(
                     }
                 )
                 result["ticket"] = ticket_payload.get("ticket")
+            if result.get("action") == "echo_ignored":
+                result["echoIgnored"] = True
         result["timingMs"] = round((time.perf_counter() - started) * 1000.0, 2)
         return result
 
