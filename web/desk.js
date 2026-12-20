@@ -628,7 +628,7 @@ async function showDeskCurrent(pushHash=true) {
 async function handleVoiceAction(action, result) {
   if(!action) return;
   if(action.type === "navigate"){
-    if(action.view === "voice") setPage("voice");
+    if(action.view === "voice") setPage("vikram");
     else if(action.view === "search"){ setPage("search"); await ensureCatalog(); $("match-search-input").focus(); }
     else {
       await showDeskCurrent(true);
@@ -682,6 +682,7 @@ function trialHistory(trials) {
   modal("Voice trials","<p>Press F as you hear the key fact. Times start at mic release. Check accuracy against sources separately. These trials clear on reload.</p>"+(rows.join("")||"<p>No trials yet.</p>"));
 }
 const voice=bindVoice({
+  vikramControls: () => currentPage === "vikram" ? vikram : null,
   begin:startTurn,
   lookup:voiceLookup,
   isWinnerQuestion,
@@ -764,16 +765,14 @@ function examples() {
 }
 
 // ── WIRE EVENTS ──────────────────────────────────────────────────────────────
-$("brand-home").onclick = () => setPage("voice");
-if($("nav-voice")) $("nav-voice").onclick = () => setPage("voice");
-if($("btn-open-desk")) $("btn-open-desk").onclick = () => showDeskCurrent(true);
+$("brand-home").onclick = () => setPage("vikram");
 $("nav-back").onclick = async () => {
   if(currentPage === "desk"){
     setPage("search");
     await ensureCatalog();
     $("match-search-input").focus();
   } else {
-    setPage("voice");
+    setPage("vikram");
   }
 };
 $("btn-proceed").onclick = async () => {
@@ -893,6 +892,7 @@ const vikram = bindVikram({
   getMode: () => mode,
   setMode,
   onDeskSync: data => {
+    if (data.mode && data.mode !== mode) setMode(data.mode);
     current = data.desk;
     if(data.matchChanged || data.activeMatchId !== teamHistory?.matchId){
       teamHistory = null;

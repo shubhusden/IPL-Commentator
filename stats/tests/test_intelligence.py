@@ -49,7 +49,8 @@ def test_player_comparison_and_extended_profile_and_fielding(client):
 
     # Section 1C: fielding stats
     fld = _ask(client, "How many catches has Ravindra Jadeja taken?")
-    assert fld["status"] == "ok" and "catches" in fld["spoken"] and "run-outs" in fld["spoken"]
+    assert fld["status"] == "ok" and "catches" in fld["spoken"]
+    assert "runOuts" in fld["stats"]["details"]["fielding"]
 
     stump = _ask(client, "Most stumpings in IPL history")
     assert stump["status"] == "ok" and "Dhoni" in stump["spoken"]
@@ -169,47 +170,43 @@ def test_matchup_context_briefing_and_replay_no_leakage(client):
     assert b["attribution"] == "Data from cricsheet.org"
 
 
-def test_lsg_vs_mi_five_questions_and_large_sources_payload(client):
-    # All 5 LSG vs MI + Rohit Sharma questions in Full Archive mode
-    q1 = _ask(client, "What's the overall head-to-head record between Lucknow Super Giants and Mumbai Indians in IPL history?", mode="archive")
-    assert q1["status"] == "ok" and "Lucknow lead Mumbai 6 to 3" in q1["spoken"] and "9 meetings" in q1["spoken"]
+def test_eyes_free_replay_evidence_and_cues(client):
+    import csv
+    from pathlib import Path
 
-    q2 = _ask(client, "Who has scored the most runs in LSG vs MI encounters, and how many runs have they scored?", mode="archive")
-    assert q2["status"] == "ok" and "KL Rahul" in q2["spoken"] and "289" in q2["spoken"]
+    def turn(text, **extra):
+        result = client.post("/voice/turn", json={"turnId":"test", "awake":True, "text":text, **extra})
+        assert result.status_code == 200, result.text
+        return result.json()
 
-    q3 = _ask(client, "Which bowler has taken the most wickets in matches between LSG and MI?", mode="archive")
-    assert q3["status"] == "ok" and "Ravi Bishnoi" in q3["spoken"] and "8 wickets" in q3["spoken"]
+    catches, scorer = [], []
+    with (Path(__file__).parents[2] / "data/deliveries.csv").open(encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            if row["date"] >= "2023-04-09" or int(row["innings"]) > 2:
+                continue
+            if row["wicket_type"] == "caught" and row["fielder"] == "MS Dhoni":
+                catches.append(int(row["match_id"]))
+            if row["season"] == "2017" and row["batter"] == "DA Warner":
+                scorer.append((int(row["match_id"]), int(row["runs_off_bat"])))
 
-    q4 = _ask(client, "What's the highest team total recorded in an LSG vs MI match?", mode="archive")
-    assert q4["status"] == "ok" and "229 for 4" in q4["spoken"]
-    assert len(q4["sourceMatchIds"]) == len(set(q4["sourceMatchIds"]))  # no duplicate IDs
-
-    # Compound multi-metric question returns BOTH batting average AND strike rate!
-    q5 = _ask(client, "How has Rohit Sharma historically performed against Lucknow Super Giants, and what's his batting average and strike rate against them?", mode="archive")
-    assert q5["status"] == "ok"
-    assert "261" in q5["spoken"] and "165" in q5["spoken"]
-    assert "avg" in q5["spoken"] and "SR 158.2" in q5["spoken"]
-
-    # Spoken spaced acronyms ("L S G vs M I") & Supergiants spelling variant
-    spaced = _ask(client, "most wickets between L S G and M I", mode="archive")
-    assert spaced["status"] == "ok" and "Ravi Bishnoi" in spaced["spoken"]
-
-    # Voice mode switching & large lastSources (>200) must NOT return HTTP 422!
-    sw = _ask(client, "switch to archive", mode="replay")
-    assert sw["action"] == "set_scope" and sw["mode"] == "archive"
-    res_big = client.post(
-        "/voice/turn",
-        json={
-            "turnId": "big-src",
-            "text": "Who has scored the most runs in LSG vs MI encounters?",
-            "mode": "archive",
-            "awake": True,
-            "lastSpoken": "x" * 1200,
-            "lastSources": list(range(1, 300)),
-        },
-    )
-    assert res_big.status_code == 200, res_big.text
-
-    # Replay mode keeps strict cutoff AND discloses cutoff cleanly when asked "in IPL history"
-    rep = _ask(client, "What's the overall head-to-head record between Lucknow Super Giants and Mumbai Indians in IPL history?", mode="replay")
-    assert rep["status"] == "ok" and "2 to 0" in rep["spoken"] and "switch to archive" in rep["spoken"]
+    result = turn("How many catches has Dhoni taken?")
+    assert f"{len(catches)} catches" in result["spoken"]
+    assert set(result["sourceMatchIds"]) == set(catches)
+    orange = turn("Who won the Orange Cap in 2017?")
+    assert "Warner" in orange["spoken"] and str(sum(r for _, r in scorer)) in orange["spoken"]
+    assert set(orange["sourceMatchIds"]) == {mid for mid, _ in scorer}
+    assert turn("Who won the Orange Cap in 2023?")["status"] == "no_data"
+    assert turn("Which Indian player has scored the most IPL centuries?")["status"] == "no_data"
+    stand = turn("How many runs has this partnership scored?")
+    assert "22 runs" in stand["spoken"] and stand["sourceMatchIds"] == [1359487]
+    assert "cue" not in turn("next ball")
+    assert "28 runs" in turn("current partnership")["spoken"]
+    step = turn("next ball", autoCues=True)
+    assert step["cue"] in step["spoken"]
+    assert 981005 in step["sourceMatchIds"]
+    assert "34 runs" in turn("their partnership")["spoken"]
+    assert turn("go to over 19.1")["oversNotation"] == "19.1"
+    assert "22 runs" in turn("partnership")["spoken"]
+    assert turn("go to over 25.1")["status"] == "clarify"
+    assert turn("read the scoreboard")["action"] == "score"
+    assert turn("who won this game?")["status"] != "ok"

@@ -8,10 +8,11 @@ and every pre-match historical stat strictly prior to the active replay date.
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, Literal
 
-from .engine import execute_structured_query
+from .engine import StructuredQuery, execute_structured_query
 from .models import ReplayState, StatsResponse
 from .names import (
     CANONICAL_TEAM,
@@ -21,6 +22,7 @@ from .names import (
     spoken_player_name,
 )
 from .parser import (
+    _clean_text,
     _extract_season,
     _extract_venue_city,
     _find_teams_in_order,
@@ -287,7 +289,7 @@ def _base_reply(
     turn_id: str,
     action: Literal[
         "wake", "sleep", "stop", "list_matches", "load_match",
-        "step_ball", "reset", "score", "query", "repeat", "sources", "help", "clarify", "switch_match",
+        "step_ball", "reset", "score", "query", "repeat", "sources", "help", "clarify", "switch_match", "set_scope",
     ],
     spoken: str,
     session: ReplaySession,
@@ -329,6 +331,7 @@ def handle_vikram_turn(
     raw_text: str,
     mode: Literal["replay", "archive"] = "replay",
     awake: bool = False,
+    auto_cues: bool = False,
     pending_match_ids: list[int] | None = None,
     last_spoken: str | None = None,
     last_sources: list[int] | None = None,
@@ -393,7 +396,19 @@ def handle_vikram_turn(
             )
         text = remainder
 
-    low = text.lower().rstrip("?.!").strip()
+    text = _clean_text(text)
+    low = text.lower()
+    switch = re.fullmatch(r"(?:(?:switch to|use|go to|back to|return to) )?(?:full )?(archive|replay)(?: mode)?", low)
+    if switch:
+        target = switch.group(1)
+        session.clear_context()
+        session.clear_references()
+        spoken = ("Full archive on. Results after this replay are included. Say back to replay to restore the cutoff."
+                  if target == "archive" else f"Replay on. History stops before {_spoken_date(session.state().date)}.")
+        reply = _base_reply(turn_id=turn_id, action="set_scope", spoken=spoken, session=session,
+                            catalog=catalog, awake=True, pending_matches=pending)
+        reply["mode"] = target
+        return remember(reply)
 
     # Voice scope switching (Replay strict < date vs Full Archive 2008-2026)
     if re.search(r"\b(?:switch to|use|turn on|open|enable|go to)?\s*(?:full |entire )?archive(?: mode)?$|\ball[- ]time mode$", low):
@@ -459,9 +474,9 @@ def handle_vikram_turn(
                 turn_id=turn_id,
                 action="help",
                 spoken=(
-                    "Say take me to two teams and a year, pick the date, then ask any stat prior "
-                    "to that match—like Dhoni's strike rate against KKR, team history, top scorers, "
-                    "last six balls, or next ball."
+                    "Say take me to two teams and a year. Pick a date. Try score, next ball, "
+                    "partnership, matchup, sources, repeat or auto cues on. "
+                    "Say stop to interrupt, or microphone off to leave."
                 ),
                 session=session,
                 catalog=catalog,
@@ -480,18 +495,23 @@ def handle_vikram_turn(
             source_match_ids=saved_sources,
             pending_matches=pending,
         )
-    if _SOURCES_RE.match(low):
+    if _SOURCES_RE.match(low) or low in {"read the evidence", "show sources", "read sources", "show evidence"}:
         if not saved_sources:
             spoken = "There are no source matches from the last answer."
         else:
-            count = len(saved_sources)
-            sample = saved_sources[:5]
+            current = session.match_id
+            include_replay = current in saved_sources and len(saved_sources) > 1 and mode == "replay"
+            ids = [mid for mid in saved_sources if not include_replay or mid != current]
+            count = len(ids)
+            sample = ids[:5]
             names = [
                 f"{_spoken_date(catalog[m]['date'])}" if m in catalog else f"match {m}"
                 for m in sample
             ]
-            tail = f" Showing first five of {count}." if count > 5 else ""
+            tail = f" Those are the first five of {count}." if count > 5 else ""
             spoken = f"That came from {count} match{'es' if count != 1 else ''}: {', '.join(names)}.{tail}"
+            if include_replay:
+                spoken = "The score is from this replay. The comparison covers " + spoken.removeprefix("That came from ")
         return _base_reply(
             turn_id=turn_id,
             action="sources",
@@ -516,22 +536,48 @@ def handle_vikram_turn(
                 pending_matches=[],
             )
         )
+    seek = re.fullmatch(r"(?:jump|go|seek|move|skip) to (?:over )?(\d{1,2})(?:\.| point )(\d)", low)
+    if seek:
+        try:
+            st = session.seek_to_notation(".".join(seek.groups()))
+        except ValueError:
+            return _base_reply(
+                turn_id=turn_id, action="clarify", session=session, catalog=catalog, awake=True,
+                status="clarify", spoken="That delivery isn't available. Say score or try another over.",
+            )
+        service._prepare_chase_cache(session)
+        return remember(_base_reply(
+            turn_id=turn_id, action="step_ball", session=session, catalog=catalog, awake=True,
+            spoken=_describe_state(st), source_match_ids=[st.match_id],
+        ))
     if _NEXT_BALL_RE.match(low):
+        before = session.state()
+        if before.is_innings_complete:
+            return _base_reply(
+                turn_id=turn_id, action="score", session=session, catalog=catalog, awake=True,
+                spoken="Replay finished. Say previous ball, reset or switch match.",
+            )
         st = session.step(1)
         service._prepare_chase_cache(session)
-        return remember(
-            _base_reply(
-                turn_id=turn_id,
-                action="step_ball",
-                spoken=_describe_ball_event(st),
-                session=session,
-                catalog=catalog,
-                awake=True,
-                source_match_ids=[st.match_id],
-                pending_matches=[],
-                understood="Next ball",
-            )
+        reply = _base_reply(
+            turn_id=turn_id, action="step_ball", spoken=_describe_ball_event(st),
+            session=session, catalog=catalog, awake=True,
+            source_match_ids=[st.match_id], understood="Next ball",
         )
+        if auto_cues and not st.is_innings_complete:
+            history = execute_structured_query(
+                session, turn_id, st.snapshot_id, StructuredQuery(intent="chase_history"), catalog
+            )
+            if history.status == "ok" and history.sample_size:
+                wins = "one win" if history.wins == 1 else f"{history.wins} wins"
+                cue = f"Earlier chases from here, {wins} in {history.sample_size}."
+                reply["sourceMatchIds"].extend(history.source_match_ids)
+            else:
+                recent = session.visible_deliveries()[-6:]
+                cue = f"{sum(ball.total_runs for ball in recent)} runs in the last {len(recent)} deliveries."
+            reply["cue"] = cue
+            reply["spoken"] = reply["line"] = f"{reply['spoken']} {cue}"
+        return remember(reply)
     if _PREV_BALL_RE.match(low):
         st = session.step(-1)
         service._prepare_chase_cache(session)
@@ -565,7 +611,7 @@ def handle_vikram_turn(
                 understood="Reset replay",
             )
         )
-    if _SCORE_RE.match(low):
+    if _SCORE_RE.match(low) or re.fullmatch(r"(?:(?:open|read|show|take me to) (?:the )?)?(?:scoreboard|scorecard)", low):
         st = session.state()
         return remember(
             _base_reply(
@@ -610,7 +656,10 @@ def handle_vikram_turn(
             )
 
     # Match navigation ("take me to CSK vs KKR 2018", "load MI vs CSK 2019", etc.)
-    is_nav = bool(_NAV_PREFIX_RE.match(text))
+    is_nav = bool(_NAV_PREFIX_RE.match(text)) or (
+        len(_find_teams_in_order(text)) == 2 and bool(re.search(r"\b20\d{2}\b", text))
+        and not re.search(r"\b(record|head to head|history|runs|wickets|most|won|highest|lowest|who)\b", low)
+    )
     if is_nav:
         nav_body = _NAV_PREFIX_RE.sub("", text).strip()
         # Don't swallow "take me to the game on April 10th" when no pending list exists yet without date match
@@ -703,6 +752,9 @@ def handle_vikram_turn(
         bowler=st.bowler,
         context=session.query_context,
     )
+    # Never let an incidental "all-time" phrase override the active replay cutoff.
+    if mode == "replay" and parsed.scope == "archive":
+        parsed = replace(parsed, scope="replay")
     resp = execute_structured_query(
         session,
         turn_id,

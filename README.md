@@ -28,9 +28,9 @@
 Instead of patching a mic button onto a dashboard, the twist reshaped the product design from the ground up:
 
 1. **Voice-first default route (`#vikram`):** Opening `/` lands straight on **Vikram**, not a scoreboard or search table. The 3-page visual desk lives behind **`Open visual desk (optional)`** for post-broadcast checks or accessibility.
-2. **Eyes-free wake, navigation & replay loop:** Say **`"Hello Vikram"`** → *"Hi there! Which match should I take you to?"* → **`"Take me to CSK vs KKR 2018"`** → Vikram reads back matching dates/cities with zero spoilers → **`"April 10th"`** → opens the chase at the **last two overs** and reads the live equation, striker, and bowler. Step through with **`"next ball"`**, **`"previous ball"`**, **`"score"`**, **`"repeat"`**, **`"sources"`**, **`"switch to archive"`**, **`"switch to replay"`**, **`"stop"`**, or **`"sleep"`**.
+2. **Eyes-free wake, navigation & replay loop:** Use a headset in desktop Chrome, press **Space** (or tap the orb / **Enable Mic**), and say **`"Hello Vikram"`** → *"Hi there! Which match should I take you to?"* → **`"Take me to GT versus KKR 2023"`** (or `"CSK vs KKR 2018"`) → Vikram reads matching dates/cities with zero spoilers → pick a date → opens the chase at the **last two overs**. Step through with **`"Go to over 19 point 1"`**, **`"next ball"`**, **`"previous ball"`**, **`"this partnership"`**, **`"matchup"`**, **`"auto cues on/off"`**, **`"score"`**, **`"repeat"`**, **`"sources"`**, **`"switch to archive"`**, **`"back to replay"`**, **`"stop"`** (or **Escape**), **`"go to sleep"`**, or **`"microphone off"`** (or **Space** to release the mic).
 3. **Audio feedback & echo safety:** Web Audio earcons confirm wake/step events without needing to look at the screen. Recognition pauses automatically while Vikram speaks to avoid self-triggering, resumes afterward, accepts fuzzy wake words (`vicram`/`bikram`/`wikram`), and handles spaced spoken acronyms (`"L S G"`, `"M I"`, `"C S K"`).
-4. **Zero-key resilience + transparent diagnostics:** Works out of the box in **Google Chrome** and **Microsoft Edge** via Web Speech API (`SpeechRecognition` + `speechSynthesis`, `en-IN` preference) with a live RMS mic meter and a 3.5-second start watchdog that stops silent loops in embedded webviews. When `ELEVENLABS_API_KEY` is configured in `.env`, Vikram automatically switches to **ElevenLabs Scribe STT** (`POST /speech/transcribe`) and **ElevenLabs Flash v2.5 PCM TTS** (`POST /speech/audio`).
+4. **Zero-key resilience + opt-in cloud STT:** Works out of the box in **Google Chrome** and **Microsoft Edge** via Web Speech API (`SpeechRecognition` + `speechSynthesis`, `en-IN` preference) with a live RMS mic meter and a start watchdog (**Space** retries if recognition fails). When `ELEVENLABS_API_KEY` is configured in `.env`, press **F8** to opt into **ElevenLabs Scribe STT** (`POST /speech/transcribe`) and hear **ElevenLabs Flash v2.5 PCM TTS** (`POST /speech/audio`).
 5. **Two explicit spoken modes:** **Replay mode** enforces strict `date < match.date` with zero future leakage (and tells you aloud if you ask `"in IPL history"` inside a replay). **Full Archive mode** unlocks all `2008–2026` totals via voice (`"switch to archive"`) or the toggle pill.
 
 ---
@@ -88,11 +88,12 @@ speech/
   service.py                # Server-side ElevenLabs calls (signed URL, greet, TTS, Scribe STT)
 web/
   index.html                # Vikram voice-first default stage + optional 3-page visual desk
-  vikram.js                 # Hands-free wake loop, mic meter, watchdog & Scribe/TTS fallback
+  vikram.js                 # Hands-free wake loop, Space/Esc/F8 controls, meter & Scribe/TTS
   voice.js                  # Optional visual desk ElevenAgents client & X-Replay-State fetch
   desk.js                   # Optional 3-page desk router, scoreboard, search & team history
   desk.css                  # Responsive dark stadium theme (desktop & mobile)
   capture.js                # 16 kHz PCM AudioWorklet for optional ElevenAgents capture
+  tests/vikram.test.mjs     # Simulated voice-control & interruption tests (node --test)
 docs/                       # Plan, contract, replay script, handoff logs & screenshots
 data/                       # Local-only, gitignored (matches.csv, deliveries.csv, match_players.csv)
 ```
@@ -152,9 +153,10 @@ Click **Enable Mic** (or tap the **orb** to wake in one click), allow microphone
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
+node --test web/tests/vikram.test.mjs
 ```
 
-Expected: `40 passed` (covers replay/API contracts, anti-leakage, 100-question raw-CSV evaluation suite, Vikram wake/navigation, LSG vs MI multi-metric queries, and all 16 intelligence categories).
+Runs the Python replay/API/100-question raw-CSV eval/Vikram/intelligence suite plus simulated eyes-free voice control checks.
 
 ---
 

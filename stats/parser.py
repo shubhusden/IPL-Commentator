@@ -626,6 +626,9 @@ def parse_question(
             False,
         )
 
+    if re.fullmatch(r"(?:this )?(?:matchup|match up|talking point|give me a fact|insight)", low):
+        return StructuredQuery(intent="matchup_context", scope="replay"), False
+
     # 5. Closing line / prior finish / chase history / last six
     if re.search(r"\b(?:closing line|wrap up|close it out|recap)\b", low):
         return StructuredQuery(intent="closing_line", scope="replay"), False
@@ -1261,6 +1264,8 @@ def _parse_extended_intelligence(
 
     # 8. Partnership records (Section 7)
     if re.search(r"\bpartnership\b|\bscored the most runs together\b", low):
+        if re.search(r"\b(?:this|their|current|present|our|the) partnership\b", low) or low == "partnership":
+            return StructuredQuery(intent="partnership_record", scope="current_match", metric="current")
         if re.search(r"\bmost runs together\b|\bhighest pair\b", low):
             return StructuredQuery(intent="partnership_record", aggregation="most_runs_pair", scope=scope_hist)
         wk_map = {
@@ -1276,6 +1281,7 @@ def _parse_extended_intelligence(
         return StructuredQuery(
             intent="partnership_record",
             metric="wicket_stand" if wk_no else "highest",
+            season=season,
             innings=wk_no,
             team=teams[0] if len(teams) >= 1 else None,
             opposition=teams[1] if len(teams) >= 2 else None,
@@ -1283,13 +1289,17 @@ def _parse_extended_intelligence(
         )
 
     # 9. Fielding stats (Section 1C)
-    if re.search(r"\b(?:catches|stumpings|run[- ]outs?|fielding)\b", low):
+    if re.search(r"\b(?:catch(?:es)?|stumpings?|run[- ]outs?|fielding)\b", low):
         metric = "stumpings" if "stumping" in low else ("run_outs" if "run out" in low or "run-out" in low else "catches")
         if re.search(r"\b(?:most|who has the most|record|leader)\b", low) and "how many" not in low:
             return StructuredQuery(intent="fielding_stats", metric=metric, scope=scope_hist)
-        pf = _clean_player_frag(work)
+        field_text = _CURRENT_MATCH_RE.sub("", work.lower())
+        opposition, field_text = _extract_opposition(field_text)
+        pf = _clean_player_frag(re.sub(r"\b(?:in|fielding|catch|stumping|by|for)\b", " ", field_text))
         if pf:
-            return StructuredQuery(intent="fielding_stats", player=pf, metric=metric, scope=scope_hist)
+            return StructuredQuery(intent="fielding_stats", player=pf, metric=metric, scope=eff_scope,
+                                   season=season, venue=venue, city=city, phase=phase, opposition=opposition)
+        return StructuredQuery(intent="clarify", scope=eff_scope)
 
     # 10. Venue deep intelligence (Section 4)
     if (venue or city) and not teams:
